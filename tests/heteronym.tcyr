@@ -186,13 +186,28 @@ var sp_all = shbdk_dict_lookup_all(sp_d, "record");
 var sp_none = vec_new();
 var sp_to = vec_new();
 vec_push(sp_to, "to");
-var sp_n = _shabda_select_pronunciation_a(default_alloc(), sp_rule, sp_none, sp_all);
-var sp_v = _shabda_select_pronunciation_a(default_alloc(), sp_rule, sp_to, sp_all);
+var sp_n = _shabda_select_pronunciation(sp_rule, sp_none, sp_all);
+var sp_v = _shabda_select_pronunciation(sp_rule, sp_to, sp_all);
 assert_eq(shbdk_pronunciation_phonemes(sp_n), shabda_select_phonemes(sp_rule, sp_none, sp_all), "the default variant");
 assert_eq(shbdk_pronunciation_phonemes(sp_v), shabda_select_phonemes(sp_rule, sp_to, sp_all), "the context variant");
 assert_eq(shbdk_pronunciation_stress_at(sp_n, 1), SHBDK_STRESS_PRIMARY, "the noun: REcord");
 assert_eq(shbdk_pronunciation_stress_at(sp_v, 3), SHBDK_STRESS_PRIMARY, "the verb: reCORD");
-assert_eq(_shabda_select_pronunciation_a(default_alloc(), sp_rule, sp_none, vec_new()), 0, "no pronunciation: 0");
+assert_eq(_shabda_select_pronunciation(sp_rule, sp_none, vec_new()), 0, "no pronunciation: 0");
+
+# ================================================================
+test_group("a rule of the caller's that names a variant there is not gives the first");
+# A negative index went to vec_get, which ends the process.
+fn _het_first(dflt, ctx, before): i64 {
+    var trig = vec_new();
+    vec_push(trig, "to");
+    var r = shabda_heteronym_rule_new("record", dflt, ctx, trig);
+    return _shabda_select_pronunciation(r, before, sp_all) == vec_get(sp_all, 0);
+}
+assert_eq(_het_first(0 - 1, 1, sp_none), 1, "default -1");
+assert_eq(_het_first(0, 0 - 1, sp_to), 1, "context -1");
+assert_eq(_het_first(99, 1, sp_none), 1, "default 99");
+assert_eq(_het_first(0, 0 - 9223372036854775807, sp_to), 1, "context, the smallest number");
+assert_eq(_het_first(1, 0, sp_none), 0, "default 1 is the second");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

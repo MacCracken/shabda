@@ -523,6 +523,18 @@ assert_eq(phoneme_has(inv_sp, "a"), 1, "spanish inv has a");
 test_group("detect language");
 assert_eq(shabda_detect_language("hello world"), SHABDA_LANG_ENGLISH, "latin -> english");
 assert_eq(shabda_detect_language(""), (0 - 1), "empty -> none");
+assert_eq(shabda_detect_language("привет, hello"), SHABDA_LANG_ENGLISH, "one Latin word is enough");
+assert_eq(shabda_detect_language("привет"), (0 - 1), "Cyrillic -> none");
+assert_eq(shabda_detect_language("ᎠᎡ"), (0 - 1), "Cherokee, a script varna does not have -> none");
+# varna 2.7.0's Latin range is Unicode's: Vietnamese and IPA letters are in, ª and º too, × and ÷ out.
+assert_eq(shabda_detect_language("ở"), SHABDA_LANG_ENGLISH, "a Vietnamese letter is Latin");
+assert_eq(shabda_detect_language("1º"), SHABDA_LANG_ENGLISH, "so is the ordinal sign º");
+assert_eq(shabda_detect_language("×"), (0 - 1), "the multiplication sign is not");
+# It also has the marks and punctuation Latin shares, and those name no script.
+assert_eq(shabda_detect_language("e\xCC\x81"), SHABDA_LANG_ENGLISH, "e + combining acute: the e is Latin");
+assert_eq(shabda_detect_language("\xCE\x95\xCC\x81"), (0 - 1), "Greek Ε + combining acute");
+assert_eq(shabda_detect_language("1\xE2\x80\xAF000"), (0 - 1), "a number with a narrow no-break space");
+assert_eq(shabda_detect_language("ㄇㄚˇ"), (0 - 1), "Bopomofo with its tone mark");
 
 # is_content 'the' -> 0
 test_group("is_content the");
@@ -620,14 +632,20 @@ fn _dirty_reset(ar): i64 {
 
 # One convert_with through the default heap and one through `ar`, on dirtied arena
 # memory. Checks: the same events, nothing kept on the default heap by the `_a`
-# form, and the arena holding exactly the bytes the default-heap form kept.
+# form, and the arena holding exactly the bytes the other form asks alloc() for.
+# Those are counted inside an allocation scope: since cyrius 6.7.19 the default heap
+# grows its top block in place, where an arena copies, and in a scope it copies too.
 fn _check_a(ar, g, text, opts, name): i64 {
     var slot = alloc(8);
-    var u0 = alloc_used();
     var err0 = shabda_convert_with(g, text, opts, slot);
-    var kept = alloc_used() - u0;
     assert_eq(shabda_is_err(err0), 0, name);
     var want = _ev_hash(load64(slot));
+    reset_via(ar);
+    assert_eq(alloc_push(ar), 0, name);
+    err0 = shabda_convert_with(g, text, opts, slot);
+    var kept = alloc_scope_used();
+    alloc_pop();
+    assert_eq(shabda_is_err(err0), 0, name);
     _dirty_reset(ar);
     store64(slot, 0);
     var u1 = alloc_used();
@@ -638,6 +656,14 @@ fn _check_a(ar, g, text, opts, name): i64 {
     assert_eq(arena_used(allocator_state(ar)), kept, name);
     assert_eq(_ev_hash(load64(slot)), want, name);
     return 0;
+}
+
+# `unit` written n times.
+fn _rep(unit, n): i64 {
+    var sb = str_builder_new();
+    var i = 0;
+    while (i < n) { str_builder_add_cstr(sb, unit); i = i + 1; }
+    return str_cstr(str_builder_build(sb));
 }
 
 test_group("3.1.2: convert_with_a takes every allocation from its Allocator");
@@ -662,12 +688,15 @@ _check_a(ar, en_a, "The café served a jalapeño to the naïve critic.", o_def,
 _check_a(ar, en_a, "zxqv blorptastic unfrobbing", o_def, "unknown words through the letter-to-sound rules");
 _check_a(ar, en_a, "Since 1999, at 3:05, 50% of the 1990s FBI staff paid $5 million, e.g. U.S. plan b, 1st & 21st?!",
   o_def, "ordinals, currency, times, years, letter names, pauses");
-# Each of these breaks an English phonotactic limit, so validation builds its
-# message; through str_cstr that message was copied onto the default heap.
-_check_a(ar, en_a, "The abstract was explained proudly.", o_def, "phonotactic violations");
+# Each of these is past an English phonotactic limit. Through 3.2.0 a conversion validated
+# its phonemes, built a message for each and threw it away.
+_check_a(ar, en_a, "The abstract was explained proudly.", o_def, "clusters past a phonotactic limit");
 _check_a(ar, en_a, "This is AMAZING and *really* good.", o_emph, "emphasis markers");
 _check_a(ar, en_a, "Speaking quickly now, please.", o_rate, "a speaking rate");
 _check_a(ar, en_a, "A timing profile, applied.", o_time, "a timing profile");
+# shabdakosh's lookup takes memory of its own for a word with capitals of more than 254
+# bytes. normalize has lowered them all before the lookup, so a conversion never does.
+_check_a(ar, en_a, _rep("Abc", 200), o_def, "a word of 600 letters, 200 of them capitals");
 _check_a(ar, shabda_g2p_new(SHABDA_LANG_SPANISH), "Hola, ¿cómo estás? Mañana.", o_def, "Spanish rules");
 _check_a(ar, shabda_g2p_new(SHABDA_LANG_GERMAN), "Guten Morgen, schöne Straße.", o_def, "German rules");
 _check_a(ar, shabda_g2p_new(SHABDA_LANG_HINDI), "नमस्ते भारत namaste", o_def, "Hindi, both scripts");
@@ -692,7 +721,9 @@ assert_eq(shabda_is_err(shabda_convert_a(ar, en_a, " \xE3\x80\x80 ", ce_slot)), 
 assert_eq(load64(ce_slot), 7, "the out-param is left alone");
 assert_eq(alloc_used() - ce_u, 0, "and nothing is kept on the default heap");
 
-test_group("3.1.2: the dictionary lookup with its key from an Allocator");
+test_group("a dictionary lookup keeps nothing on the default heap");
+# Conversions call shabdakosh's lookup, which allocates nothing since shabdakosh 3.3.0.
+# (Through 3.2.0 shabda had its own copy, with the key from the caller's Allocator.)
 var dl_dict = shbdk_dict_new();
 var dl_ph = vec_new();
 vec_push(dl_ph, SVARA_PH_PLOSIVE_K);
@@ -701,21 +732,16 @@ var dl_user = vec_new();
 vec_push(dl_user, SVARA_PH_PLOSIVE_T);
 shbdk_dict_insert_user(dl_dict, "dog", dl_user);
 shbdk_dict_insert(dl_dict, "dog", dl_ph);
-reset_via(ar);
-assert_eq(_shabda_dict_lookup_a(ar, dl_dict, "cat"), shbdk_dict_lookup(dl_dict, "cat"), "a base word");
-assert_eq(_shabda_dict_lookup_a(ar, dl_dict, "dog"), shbdk_dict_lookup(dl_dict, "dog"),
-  "the user overlay before the base, as shabdakosh looks");
-assert_eq(vec_get(_shabda_dict_lookup_a(ar, dl_dict, "dog"), 0), SVARA_PH_PLOSIVE_T,
-  "which is the overlay's pronunciation");
-assert_eq(_shabda_dict_lookup_a(ar, dl_dict, "CAT"), shbdk_dict_lookup(dl_dict, "CAT"),
-  "a capitalised word goes to shabdakosh's own lookup");
-assert_eq(_shabda_dict_lookup_a(ar, dl_dict, "cow"), 0, "a missing word is 0");
-assert_eq(_shabda_dict_lookup_all_a(ar, dl_dict, "dog"), shbdk_dict_lookup_all(dl_dict, "dog"),
-  "lookup_all reads the same entry");
-assert_eq(_shabda_dict_lookup_all_a(ar, dl_dict, "cow"), 0, "lookup_all of a missing word is 0");
 var dl_u = alloc_used();
-var dl_hit = _shabda_dict_lookup_a(ar, dl_dict, "cat");
-assert_eq(alloc_used() - dl_u, 0, "a lowercase lookup keeps nothing on the default heap");
+assert_eq(vec_get(shbdk_dict_lookup(dl_dict, "cat"), 0), SVARA_PH_PLOSIVE_K, "a base word");
+assert_eq(vec_get(shbdk_dict_lookup(dl_dict, "dog"), 0), SVARA_PH_PLOSIVE_T, "the user overlay before the base");
+assert_eq(vec_get(shbdk_dict_lookup(dl_dict, "CAT"), 0), SVARA_PH_PLOSIVE_K, "a capitalised word");
+assert_eq(shbdk_dict_lookup(dl_dict, "cow"), 0, "a missing word is 0");
+assert_eq(vec_len(shbdk_dict_lookup_all(dl_dict, "dog")), 1, "lookup_all: the overlay's one pronunciation");
+assert_eq(shbdk_dict_lookup_all(dl_dict, "cow"), 0, "lookup_all of a missing word is 0");
+assert_neq(shbdk_dict_lookup_entry(dl_dict, "cat"), 0, "the entry");
+assert_eq(shbdk_dict_lookup_entry(dl_dict, "cow"), 0, "no entry for a missing word");
+assert_eq(alloc_used() - dl_u, 0, "and none of these kept anything");
 
 test_group("3.1.3: the English rules map ARPABET as shabdakosh does");
 # The rule table writes its outputs in ARPABET; each symbol must name the phoneme

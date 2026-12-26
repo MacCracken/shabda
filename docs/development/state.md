@@ -5,6 +5,20 @@
 
 ## Version
 
+**3.3.0** (2026-12-26): toolchain and dependency release, with a security audit. cyrius 6.7.24,
+shabdakosh 3.3.0, svara 3.15.0, varna 2.7.0, with hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0 coming in
+transitively. A minor because
+consumers now need cyrius 6.7.23 or later (hisab's floor) and because answers change: the English IPA
+of PRICE, MOUTH, CHOICE and NURSE and the inventory that now holds them, an empty
+`shabda_varna_inventory_gaps`, fewer phonotactic reports, `shabda_detect_language` counting only letters
+that are Latin alone, and `shabda_normalize` keeping the letters and marks that Unicode 18.0.0 added. No
+conversion's events changed over 126,000 lines in each language. The kept tables survive a caller's
+allocation scope and `alloc_reset`. shabdakosh is no longer `optional`. The
+[audit](../audit/2026-12-25-audit.md) found 19 faults, all in 3.2.0 too and all repaired: the worst let
+4,096 letters of one kind take a second, and longer words minutes. Its repairs move the output of
+text that is not UTF-8, of nested strong emphasis and of breaks of no length, and of nothing else in
+the comparison.
+
 **3.2.0** (2026-11-17): dictionary stress. shabdakosh 3.2.0 keeps CMUdict's stress digits, and a
 dictionary word takes them (1 Primary, 2 Secondary, 0 Unstressed; function words stay unstressed).
 Polysyllabic content words with the right primary stress go from 87.8% to 100%, and with the whole
@@ -66,46 +80,55 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`), still cyrius's newest tag at
-  3.1.2. At 3.1.0, 3.1.1 and 3.1.2, `lib/` and `cyrius.lock` were regenerated from scratch, with
-  `cyrius deps` run into an empty `lib/` and no lock. Re-resolving into an existing lock appends new
-  commit rows beside the old ones instead of replacing them.
-- **6.7.18 pin set** (3.1.2): svara 3.14.0, varna 2.6.0, hisab 3.5.0, naad 2.3.5 and goonj 2.3.2
-  are each dep's newest tag, and all pin exactly 6.7.18. svara's manifest supplies the hisab, naad and
-  goonj versions. shabdakosh 3.1.4 and 3.2.0 are built on this same set, and their locks have the
-  same five commit pins. sakshi has no commit pin since svara 3.6.4 dropped its package: it is the stdlib leaf.
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`). At 3.3.0, as at every bump since 3.1.0,
+  `lib/` and `cyrius.lock` were regenerated from scratch, with `cyrius deps` run into an empty `lib/`
+  and no lock: a resolve into the old ones leaves files behind that no leaf asks for any more.
+- **6.7.24 pin set** (3.3.0): shabdakosh 3.3.0, svara 3.15.0, varna 2.7.0, hisab 3.6.0, naad 2.3.6 and
+  goonj 2.4.0 all pin exactly 6.7.24. svara's manifest supplies the hisab, naad and goonj versions.
+  sakshi has no commit pin: it is the stdlib leaf.
 - **`cyrius tests` is gone** (removed in 6.7.12). Run every suite with `cyrius test tests`, or
   with the bare `cyrius test`, which CI runs.
 - **6.7.x meaning changes**: `src/`, `tests/` and `fuzz/` hold none of the constructs whose meaning
-  6.7.0–6.7.18 changed: lone `!`, unary `-` / `~`, `for` steps, `*T` derefs, slices, the newly
+  6.7.0–6.7.24 changed: lone `!`, unary `-` / `~`, `for` steps, `*T` derefs, slices, the newly
   reserved words, `struct` / `Str` / multi-value returns, `**T`, closures, `impl`, narrow integer
   annotations, duplicate globals or fns. See the 3.1.0 and 3.1.1 CHANGELOG entries. The one
   natively typed spot is the `f32` multiply in `src/ssml.cyr` (`<break time="Xs">`), checked
-  bit-exact across 6.7.9 and 6.7.18 over 404,075 inputs. New code should avoid these constructs
-  or be checked against the rules.
-- **Never put `path =` beside `git`/`tag` in `[deps.*]`.** An existing path makes the tag inert
-  and skips the commit pin. Every `cyrius build` / `test` resolves deps again, so just running
-  the suites would vendor whatever the sibling has checked out.
+  bit-exact across 6.7.9 and 6.7.18 over 404,075 inputs, and across 6.7.18 and 6.7.24 over 20,000.
+  New code should avoid these constructs or be checked against the rules.
+- **No `path =` beside `git`/`tag` in `[deps.*]`.** Since cyrius 6.7.6 a build takes the tag all the
+  same, and `CYRIUS_LOCAL=1` switches to the path. Through 6.7.5 a path made the tag inert.
 - **`cyrius audit` exits 0** since 3.1.1, with fmt, lint, docs, tests and bench all clean. It had
-  failed from 3.0.5 through 3.1.0. CI does not run audit, so check it before a release.
+  failed from 3.0.5 through 3.1.0. CI runs `cyrius fuzz` since 3.3.0 but not the audit command, so run
+  that before a release.
 
-## Allocators (3.1.2)
+## Allocators
 
 - **`shabda_convert_a` / `shabda_convert_with_a`** take an Allocator first and draw every allocation
   from it, the events included. `shabda_convert` / `shabda_convert_with` are wrappers over
-  `default_alloc()` and allocate exactly what 3.1.1 did. CLAUDE.md states the rule new code on the
-  convert path must keep.
+  `default_alloc()`. CLAUDE.md states the rule new code on the convert path must keep.
 - **No `_a` form yet** for `shabda_convert_ssml`, `shabda_convert_streaming`, `shabda_speak` or
   `shabda_speak_with`. They allocate on the default heap.
-- **Stand-ins for dependencies without an `_a` form**: `_shabda_dict_entry_a` (shabdakosh's lookup
-  allocates its `Str` key), `_shabda_event_new_a` (svara's event constructor), `_shabda_str_cstr_a`
-  and `_shabda_ascii_lower_a` (stdlib copies). An `_a` form upstream in shabdakosh or svara would let
-  the first two go.
-- **Shared tables are built in `shabda_g2p_new`**: the heteronym rules, varna's inventory and
-  phonotactics, and (3.1.3) the English letter-to-sound rule table and its stress lists. A conversion reads the engine and writes only its Allocator and the event vec, so
-  threads can share one engine, each with its own arena (`tests/allocator.tcyr`, four threads).
-- **A refused allocation ends the process** on a vec or builder grow, as `vec_push` does. Callers
-  should pass a growable arena.
+- **Every allocation goes through the helpers in `src/error.cyr`** (3.3.0): `_shabda_alloc_a`,
+  `_shabda_vec_new_a`, `_shabda_vec_cap_a`, `_shabda_vec_push_a`, `_shabda_str_builder_a`,
+  `_shabda_str_cstr_a` and the rest. New code uses them, not `alloc_via` or `vec_new_a`: the stdlib's
+  own `_a` forms give 0 or -1 when the Allocator refuses, and `str_cstr` and `str_lower_cstr` have none.
+  The stand-ins for the dependencies are gone since 3.3.0: svara has `svara_phoneme_event_new_a`, and a
+  shabdakosh lookup of a lowercase word, which is all a conversion asks for, allocates nothing.
+- **Shared tables are built in `shabda_g2p_new`**: the heteronym rules, the English letter-to-sound
+  rule table with its stress lists, and varna's inventory, phonotactics and scripts. A conversion reads
+  the engine and the first two, and writes only its Allocator and the event vec, so
+  threads can share one engine, each with its own arena (`tests/allocator.tcyr`, four threads). The
+  validators and `shabda_detect_language` read varna's.
+- **The kept tables are on the freelist heap** (3.3.0), so a first use inside a caller's allocation
+  scope does not lose them with the scope, nor `alloc_reset` (`tests/scope.tcyr`). shabda's own two take
+  their blocks from it by name. varna's are kept by varna, on the heap in force when they are built, so
+  every call that can build one goes through `_shabda_kept0` / `_shabda_kept1` in `src/error.cyr`, which
+  open a scope over the freelist heap. Once a thread has started no scope can be opened: a program that
+  then calls `alloc_reset` must have made its engines before the thread. An engine is not a kept
+  table: one made inside a scope goes with it.
+- **A refused allocation of shabda's own ends the process** with status 1, in whichever thread
+  (3.3.0). svara's in `shabda_speak` and shabdakosh's in `shabda_g2p_new` give an error code or a
+  fault. Callers should pass a growable arena. The README's *Text from outside* says what a text costs.
 
 ## Port decisions (Rust → Cyrius)
 
@@ -145,9 +168,12 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
     the text, heteronym and SSML fixes. The 3.1.3 CHANGELOG entry lists every output change and how it
     was measured.
   - 3.2.0, dictionary stress: a dictionary word's stress is CMUdict's (shabdakosh 3.2.0).
+  - 3.3.0: the English IPA table names aɪ aʊ ɔɪ ɝ, a vowel or silence always ends a consonant run in
+    the phonotactics, and language detection counts letters that are Latin alone. Letters and marks are
+    those of Unicode 18.0.0.
 - **Still inaccurate** (the roadmap's *Accuracy sweep* item, which 3.1.3 left open): varna's
-  inventory gaps, Spanish and German stress, non-English number reading, unvocalized Arabic, German
-  lexical exceptions, and the rest listed there.
+  Hindi, Sanskrit and German inventory gaps, Spanish and German stress, non-English number reading,
+  unvocalized Arabic, German lexical exceptions, and the rest listed there.
 - **Feature flags COLLAPSE**: CYRIUS has no feature flags, so the Rust `std` / `varna` / `json` /
   `logging` / `full` gates are gone — varna phoneme-inventory validation, language detection, and
   every other capability are always compiled into the one bundle.
@@ -158,19 +184,20 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
 
 Leaf-first order (`src/main.cyr` / `[lib].modules`):
 
-| Rust module | Cyrius | Status | Tests |
-|-------------|--------|--------|-------|
-| error.rs | src/error.cyr | ✅ ported | 25 |
-| normalize.rs | src/normalize.cyr | ✅ ported | 40 |
-| syllable.rs | src/syllable.cyr | ✅ ported | 47 |
-| heteronym.rs | src/heteronym.cyr | ✅ ported | 21 |
-| ssml.rs | src/ssml.cyr | ✅ ported | 45 |
-| rules.rs | src/rules.cyr | ✅ ported | 126 |
-| prosody.rs | src/prosody.cyr | ✅ ported | 50 |
-| validate.rs | src/validate.cyr | ✅ ported | 127 |
-| engine.rs | src/engine.cyr | ✅ ported | 133 |
+| Rust module | Cyrius | Status |
+|-------------|--------|--------|
+| error.rs | src/error.cyr | ✅ ported |
+| normalize.rs | src/normalize.cyr | ✅ ported |
+| syllable.rs | src/syllable.cyr | ✅ ported |
+| heteronym.rs | src/heteronym.cyr | ✅ ported |
+| ssml.rs | src/ssml.cyr | ✅ ported |
+| rules.rs | src/rules.cyr | ✅ ported |
+| prosody.rs | src/prosody.cyr | ✅ ported |
+| validate.rs | src/validate.cyr | ✅ ported |
+| engine.rs | src/engine.cyr | ✅ ported |
 
-- **error.cyr** — `ShabdaError` → sakshi packed codes + `shabda_err_name`; `From<ShabdakoshError>` map.
+- **error.cyr** — `ShabdaError` → sakshi packed codes + `shabda_err_name`; `From<ShabdakoshError>` map;
+  the UTF-8 decoder, white space, and the allocation helpers.
 - **normalize.cyr** — abbreviation/acronym/number expansion, foreign-word diacritic detection, emphasis markers.
 - **syllable.cyr** — syllabify via Maximal Onset Principle with sonority constraints.
 - **heteronym.cyr** — context-trigger heteronym disambiguation over shabdakosh `Pronunciation`s.
@@ -182,29 +209,40 @@ Leaf-first order (`src/main.cyr` / `[lib].modules`):
 
 ## Tests
 
-**1,404 assertions** across 11 `.tcyr` suites + the fuzz harness — all green:
+**1,704 assertions** across 13 `.tcyr` suites + the fuzz harness — all green (3.2.0's suites held
+1,393; the 1,404 recorded for it also counted their 11 summary lines):
 
 | Suite | Assertions |
 |-------|-----------|
 | error | 25 |
-| normalize | 120 |
+| normalize | 122 |
 | syllable | 96 |
-| heteronym | 53 |
+| heteronym | 58 |
 | ssml | 97 |
-| rules | 294 |
-| prosody | 87 |
-| validate | 235 |
-| engine | 340 |
+| rules | 293 |
+| prosody | 91 |
+| validate | 251 |
+| engine | 394 |
 | shabda (crate-level) | 37 |
 | allocator | 9 |
-| fuzz (`shabda.fcyr`) | corpus + 800 generated cases, through all six engines |
+| scope | 18 |
+| hostile | 213 |
+| fuzz (`shabda.fcyr`) | corpus + some 9,000 generated cases |
+
+`hostile.tcyr` (3.3.0) holds the audit's findings: words of 64 KB made of one unit, timed against a plain
+one; bytes that are not UTF-8; deep SSML; speech of hours; arguments of 0; and every allocation refused in
+turn, in forked children. The numbers in its group names are the report's.
 
 `allocator.tcyr` is its own process because its first group must run before any
-conversion. It converts from four threads at once, and `thread` is declared in
-`cyrius.cyml` for it alone. Since 3.1.2 every fuzz case also converts through
+conversion. It converts from four threads at once; `thread` is declared in `cyrius.cyml` for it,
+`scope.tcyr` and `hostile.tcyr`. `scope.tcyr` is apart for the same reason: its first two groups must make the
+process's first use of the kept tables. Since 3.1.2 every fuzz case also converts through
 `shabda_convert_a` on a dirtied arena and must match `shabda_convert` and keep nothing
 on the default heap; since 3.1.3 it does so on all six engines and feeds the raw bytes to all six rule
-sets. `cyrius fuzz`, `--poison` and `--bounds` all pass.
+sets. `cyrius fuzz`, `--poison` and `--bounds` all pass, each in about a minute. The harness
+keeps one engine per language (3.3.0) and also holds the audit's limits on events and memory, not on time,
+which `hostile.tcyr` holds; its header lists what it checks.
+It takes about 1 GB, and 4.3 GB under `--poison`, which reuses no memory: there it runs fewer cases.
 
 **Accuracy measurement** (3.1.3, and 3.2.0's stress) is not in the suites: the gold sets are the 10,617 CMUdict words of
 shabdakosh's `data/cmudict-5k.txt` (English rules and stress, tuned on the even half and measured on the
@@ -220,6 +258,15 @@ read as green.
 ## Benchmarks
 
 `tests/shabda.bcyr` (x86_64), run with `cyrius bench tests/shabda.bcyr`.
+
+**3.3.0**, fastest of 24 alternated runs of 3.2.0 on cyrius 6.7.18 and 3.3.0 on 6.7.24 in one session, on a
+busy machine, and beside each the change in instructions run in user mode (`perf_event_open`):
+g2p_hello_world 22.83 → 10.03 µs (-60%), g2p_sentence 101.09 → 48.62 µs (-51%), g2p_sentence_arena
+93.09 → 44.70 µs (-51%), speak_hello 4.05 → 3.41 ms (-9%), speak_sentence 12.22 → 10.74 ms (-8%),
+dict_english_construction 16.85 → 14.57 ms (-26%), dict_lookup_hit 196 → 148 ns (-15%), dict_lookup_miss
+222 → 158 ns (-18%). The audit's repairs take 31 to 44% of a conversion's instructions; the compiler's
+share of the rest and the dependencies' were not separated. Count instructions when the machine is busy:
+6 alternated runs before these gave the speak rows 51 to 55% less time, which the counts do not bear out.
 
 **3.2.0**, medians of 12 alternated runs of 3.1.3 and 3.2.0 in one session: g2p_hello_world 16.95 →
 15.15 µs (-10.6%), g2p_sentence 70.72 → 66.70 µs (-5.7%), g2p_sentence_arena 67.42 → 64.51 µs
@@ -259,27 +306,17 @@ default-heap form.
 
 ## Distlib bundle
 
-`cyrius distlib` → `dist/shabda.cyr` (v3.2.0). There is no `dist/shabda.deps` sidecar since
+`cyrius distlib` → `dist/shabda.cyr` (v3.3.0). There is no `dist/shabda.deps` sidecar since
 3.1.1. Module order is the `[lib].modules` list in `cyrius.cyml`. Consumers pull the bundle
 rather than rebuilding from `src/`.
 
-Since cyrius 6.6.18 the sidecar lists only what the compile-verify proves the bundle needs
-beyond its named deps. That was 22 leaves on 6.5.36–6.6.3 and one, `unicode`, on 6.6.18–6.7.9.
-On 6.7.18 it is none, so distlib removes the file. The `unicode` tables now arrive with `bayan`,
-which svara's sidecar requires and which includes `lib/unicode/` at 6.7.18. hisab, goonj and naad
-are not listed, so ADR-0001's resolver failure does not hit consumers of shabda.
+Since cyrius 6.6.18 the sidecar lists only what the compile-verify proves the bundle needs beyond its
+named deps, and that is nothing: `unicode` comes with shabdakosh's sidecar, `freelist` and `bayan` with
+svara's, `result` and `hashmap` with varna's.
 
-`cyrius distlib` lists 11 `shbdk_*` names for the consumer to supply:
-- `shbdk_dict_new`, `shbdk_dict_english` and `shbdk_pronunciation_phonemes`;
-- since 3.1.2's `_a` lookup, `shbdk_is_lower_cstr`, `shbdk_dict_lookup_entry`,
-  `shbdk_dict_entries`, `shbdk_dict_user_entries`, `shbdk_dict_entry_primary_phonemes` and
-  `shbdk_dict_entry_all`;
-- since 3.2.0's dictionary stress, `shbdk_pronunciation_stress` and `shbdk_dict_entry_primary`.
-  `shbdk_dict_lookup` left the list, because streaming now looks up the entry.
-
-They are shabdakosh's dictionary surface, called from `engine.cyr` and `heteronym.cyr`, and the
-consumer's chain provides them (`… → varna → shabdakosh → shabda`, as dhvani declares it). This is
-expected.
+Since 3.3.0 shabdakosh resolves through shabda's own manifest, so a consumer that names only
+`[deps.shabda]` gets the whole chain (checked with such a program), and `cyrius distlib` no longer lists
+`shbdk_*` names for the consumer to supply.
 
 The check refuses an undefined *variable*, though it passes an undefined function. That is why
 shabda names CMUdict's stress digits itself (`SHABDA_DICT_STRESS_PRIMARY` / `_SECONDARY`, checked
@@ -289,20 +326,20 @@ against shabdakosh's in `tests/prosody.tcyr`) instead of reading `SHBDK_STRESS_*
 
 Direct, declared git+tag only in `cyrius.cyml` (no `path`; see Toolchain):
 
-- **shabdakosh** 3.2.0 (`dist/shabdakosh.cyr`) — pronunciation dictionary (`shbdk_*`). Its bundle needs svara and varna in scope; its sidecar lists only `mmap`. Declared `optional` (see [ADR-0001](../adr/0001-shabdakosh-declared-optional.md)), so `lib/shabdakosh.cyr` is refreshed by hand **from the tag**: `git -C ../shabdakosh show <tag>:dist/shabdakosh.cyr > lib/shabdakosh.cyr`, then `cyrius deps && cyrius deps --verify`. Check the tag against GitHub first (`git ls-remote`). Copy from the tag, not with ADR-0001's `cp ../shabdakosh/dist/...`, because the sibling checkout tracks `main`. On every resolve, 6.7.18 notes that the file is "outside the declared footprint". It keeps the file and its lock line, so the note is expected.
-- **svara** 3.14.0 (`dist/svara.cyr`) — `SVARA_PH_*` phonemes, `PhonemeEvent`, sequence/voice/render for `speak()`. Its sidecar lists `bayan`. Its manifest carries the hisab 3.5.0 / naad 2.3.5 / goonj 2.3.2 git pins the whole chain folds. It sets the consumer floor at cyrius 6.7.2. shabda builds `SvPhonemeEvent` records itself on the `_a` path, through svara's public struct and setters (`_shabda_event_new_a`, compared byte for byte in `tests/prosody.tcyr`).
-- **varna** 2.6.0 (`dist/varna.cyr`) — phoneme inventories, phonotactics, script detection. Self-contained on the stdlib folds. shabda calls 12 of its functions, all with their 2.5.2 signatures. 2.6.0 spells the Spanish tap `ɾ` and trill `r`, where shabda's Spanish IPA table keeps the oracle's `r` / `rr`, so `shabda_validate_phonemes_for` flags every Spanish trill (see the 3.1.2 CHANGELOG entry).
-- **Lock**: 5 commit pins (svara, varna, hisab, naad, goonj) plus a `cyrius 6.7.18` toolchain row; 61 hashed files. shabdakosh has no commit pin because it is `optional`; the lock hashes `lib/shabdakosh.cyr` instead.
-- **stdlib**: syscalls, string, alloc, str, fmt, vec, io, args, assert, fnptr, atomic, sakshi, math, ganita, tagged, hashmap, bayan, mmap, bench, slice, result, callback, **unicode**, **thread**.
-  `thread` is new at 3.1.2, for `tests/allocator.tcyr` alone; nothing in `src/` creates a thread.
+- **shabdakosh** 3.3.0 (`dist/shabdakosh.cyr`) — pronunciation dictionary (`shbdk_*`). Its bundle needs svara and varna in scope; its sidecar lists `unicode`. It was declared `optional` and copied by hand from 3.0.2 through 3.2.0 ([ADR-0001](../adr/0001-shabdakosh-declared-optional.md)).
+- **svara** 3.15.0 (`dist/svara.cyr`) — `SVARA_PH_*` phonemes, `PhonemeEvent`, sequence/voice/render for `speak()`. Its sidecar lists `freelist` and `bayan`. Its manifest carries the hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0 git pins the whole chain folds; hisab sets the consumer floor at cyrius 6.7.23.
+- **varna** 2.7.0 (`dist/varna.cyr`) — phoneme inventories, phonotactics, script detection. Its sidecar lists `result` and `hashmap`. Its English inventory has all of shabda's English phonemes since 2.7.0, and its script ranges come from Unicode's Script_Extensions, which is why `shabda_detect_language` also asks for a letter that no other script holds.
+- **Lock**: 6 commit pins (shabdakosh, svara, varna, hisab, naad, goonj) plus a `cyrius 6.7.24` toolchain row; 68 hashed files.
+- **stdlib**: syscalls, string, alloc, str, fmt, vec, io, args, assert, fnptr, atomic, sakshi, math, ganita, tagged, hashmap, bayan, mmap, bench, slice, result, callback, **unicode**, **freelist**, **thread**.
+  `thread` is new at 3.1.2, for the tests alone; nothing in `src/` creates a thread.
   `unicode` is new at 3.0.3 — `unicode_category` (GeneralCategory) and `unicode_to_lower`
-  (casefold) back `_shabda_is_alpha` / `_shabda_is_upper` / `_shabda_to_lower_cp`.
-  On 6.7.18 a consumer gets the leaf with `bayan`, through svara's sidecar, so
-  `dist/shabda.cyr` no longer `include`s it itself.
-- `lib/sakshi.cyr` is **2.5.10**, the 6.7.18 snapshot's copy. Since 3.1.2 no dep in the chain
-  commit-pins sakshi, so the stdlib leaf is the only copy, and a resolve no longer prints the
-  `refusing to overwrite stdlib leaf 'sakshi'` note it printed through 3.1.1.
+  (casefold) back `_shabda_is_alpha` / `_shabda_is_upper` / `_shabda_to_lower_cp`, and since 3.3.0
+  `unicode_is_alphabetic` backs `shabda_detect_language`. Its tables are Unicode 18.0.0 since cyrius
+  6.7.23, and were 17.0.0 at 3.2.0.
+  `freelist` is new at 3.3.0, the heap of the kept tables.
+- `lib/sakshi.cyr` is **2.7.1**, the 6.7.24 snapshot's copy. No dep in the chain commit-pins sakshi.
 
 ## Consumers
 
-dhvani (audio engine), vansh (voice AI shell) — will pull `dist/shabda.cyr`.
+dhvani (audio engine), hoosh (LLM gateway) and vansh (voice AI shell) pull `dist/shabda.cyr`. All three
+pinned 3.2.0 when 3.3.0 was made.

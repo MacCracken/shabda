@@ -40,11 +40,19 @@ var SHABDA_HET_TRIGGERS = 24;
 var SHABDA_HET_SIZE    = 32;
 
 # ================================================================
-# Constructor + accessors.
+# Constructor + accessors. A word of 0 is the empty word, and triggers of 0 are none.
 # ================================================================
 #must_use
 fn shabda_heteronym_rule_new(word, default_variant, context_variant, triggers): i64 {
-    var r = alloc(SHABDA_HET_SIZE);
+    return _shabda_heteronym_rule_new_a(default_alloc(), word, default_variant, context_variant, triggers);
+}
+
+# shabda_heteronym_rule_new, with the record drawn from Allocator `a`.
+#must_use
+fn _shabda_heteronym_rule_new_a(a, word, default_variant, context_variant, triggers): i64 {
+    if (word == 0) { word = ""; }
+    if (triggers == 0) { triggers = _shabda_vec_new_a(a); }
+    var r = _shabda_alloc_a(a, SHABDA_HET_SIZE);
     store64(r + SHABDA_HET_WORD, word);
     store64(r + SHABDA_HET_DEFAULT, default_variant);
     store64(r + SHABDA_HET_CONTEXT, context_variant);
@@ -76,19 +84,17 @@ fn shabda_heteronym_rule_triggers(r): i64 {
     return load64(r + SHABDA_HET_TRIGGERS);
 }
 
-# Small helper: build a vec of cstr from a NUL-terminated-list is awkward; instead
-# each rule's trigger list is built explicitly in the table init below.
-
 # ================================================================
 # Serde twin: HeteronymRuleOwned → a deep clone + struct-field equality.
 # clone: fresh block, fresh triggers vec (same cstr contents; cstrs are static).
 # ================================================================
 #must_use
 fn shabda_heteronym_rule_clone(r): i64 {
+    if (r == 0) { return 0; }
     var trig = load64(r + SHABDA_HET_TRIGGERS);
-    var out_trig = vec_new();
     var i = 0;
     var n = vec_len(trig);
+    var out_trig = _shabda_vec_cap_a(default_alloc(), n);
     while (i < n) {
         vec_push(out_trig, vec_get(trig, i));
         i = i + 1;
@@ -103,6 +109,7 @@ fn shabda_heteronym_rule_clone(r): i64 {
 # PartialEq — every field equal (word cstr, both indices, trigger cstr lists).
 #must_use
 fn shabda_heteronym_rule_eq(a, b): i64 {
+    if (a == 0 || b == 0) { return a == b; }
     if (streq(load64(a + SHABDA_HET_WORD), load64(b + SHABDA_HET_WORD)) == 0) { return 0; }
     if (load64(a + SHABDA_HET_DEFAULT) != load64(b + SHABDA_HET_DEFAULT)) { return 0; }
     if (load64(a + SHABDA_HET_CONTEXT) != load64(b + SHABDA_HET_CONTEXT)) { return 0; }
@@ -122,15 +129,14 @@ fn shabda_heteronym_rule_eq(a, b): i64 {
 # Heteronym table — Rust's `static HETERONYMS`. Built once, cached.
 #
 # Each rule names its default and its context variant by their index in the
-# word's dictionary entry (see the note at the top of _shabda_het_build).
+# word's dictionary entry (see the note at the top of _shabda_het_build_a).
 # ================================================================
 var _SHABDA_HET_TABLE = 0;
 
-# Build a vec of cstr triggers from a helper; each call takes the words inline.
-# (No variadic; we push in the table builder directly.)
-
-fn _shabda_het_build(): i64 {
-    var rules = vec_new();
+# The rule table, every block from Allocator `a`.
+#must_use
+fn _shabda_het_build_a(a): i64 {
+    var rules = _shabda_vec_new_a(a);
 
     # Variant indices are positions in the dictionary entry, in shabdakosh's order
     # (CMUdict's): read = [/riːd/, /rɛd/], lead = [/liːd/, /lɛd/], tear = [/tɛr/,
@@ -140,163 +146,108 @@ fn _shabda_het_build(): i64 {
     # rule's two picks against the real dictionary.
     #
     # read: default = past /rɛd/, triggers = present /riːd/
-    var t_read = vec_new();
-    vec_push(t_read, "to");     vec_push(t_read, "will");   vec_push(t_read, "can");
-    vec_push(t_read, "could");  vec_push(t_read, "should"); vec_push(t_read, "would");
-    vec_push(t_read, "may");    vec_push(t_read, "might");  vec_push(t_read, "must");
-    vec_push(t_read, "please"); vec_push(t_read, "let's");  vec_push(t_read, "shall");
-    vec_push(rules, shabda_heteronym_rule_new("read", 1, 0, t_read));
+    var t_read = _shabda_words_a(a, "to will can could should would may might must please let's shall");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "read", 1, 0, t_read));
 
     # lead: /liːd/ by default as well as after the verb triggers. The verb and the
     # nouns for a position and a leash are all /liːd/, and far commoner in running
     # text than the metal /lɛd/, which only a following word tells apart ("made of
     # lead", "lead pipe") and the preceding-word window cannot see (3.1.3).
-    var t_lead = vec_new();
-    vec_push(t_lead, "to");     vec_push(t_lead, "will");   vec_push(t_lead, "can");
-    vec_push(t_lead, "could");  vec_push(t_lead, "should"); vec_push(t_lead, "would");
-    vec_push(t_lead, "may");    vec_push(t_lead, "might");  vec_push(t_lead, "must");
-    vec_push(t_lead, "shall");
-    vec_push(rules, shabda_heteronym_rule_new("lead", 0, 0, t_lead));
+    var t_lead = _shabda_words_a(a, "to will can could should would may might must shall");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "lead", 0, 0, t_lead));
 
     # live: default = verb /lɪv/, triggers = adjective /laɪv/
-    var t_live = vec_new();
-    vec_push(t_live, "a");    vec_push(t_live, "the");  vec_push(t_live, "is");
-    vec_push(t_live, "was");  vec_push(t_live, "go");   vec_push(t_live, "went");
-    vec_push(t_live, "broadcast"); vec_push(t_live, "on");
-    vec_push(rules, shabda_heteronym_rule_new("live", 0, 1, t_live));
+    var t_live = _shabda_words_a(a, "a the is was go went broadcast on");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "live", 0, 1, t_live));
 
     # wind: default = air /wɪnd/, triggers = verb /waɪnd/
-    var t_wind = vec_new();
-    vec_push(t_wind, "to");    vec_push(t_wind, "will");  vec_push(t_wind, "can");
-    vec_push(t_wind, "could"); vec_push(t_wind, "should"); vec_push(t_wind, "would");
-    vec_push(t_wind, "must");
-    vec_push(rules, shabda_heteronym_rule_new("wind", 0, 1, t_wind));
+    var t_wind = _shabda_words_a(a, "to will can could should would must");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "wind", 0, 1, t_wind));
 
     # tear: default = eye /tɪər/, triggers = rip /tɛər/
-    var t_tear = vec_new();
-    vec_push(t_tear, "to");    vec_push(t_tear, "will");  vec_push(t_tear, "can");
-    vec_push(t_tear, "could"); vec_push(t_tear, "don't"); vec_push(t_tear, "didn't");
-    vec_push(rules, shabda_heteronym_rule_new("tear", 1, 0, t_tear));
+    var t_tear = _shabda_words_a(a, "to will can could don't didn't");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "tear", 1, 0, t_tear));
 
     # bow: default = weapon /boʊ/, triggers = bend /baʊ/
-    var t_bow = vec_new();
     # Not "a": it precedes the noun in both senses ("a bow and arrow"); "take a bow"
     # is caught by "take" within the window.
-    vec_push(t_bow, "to");   vec_push(t_bow, "will"); vec_push(t_bow, "take");
-    vec_push(t_bow, "took");
-    vec_push(rules, shabda_heteronym_rule_new("bow", 1, 0, t_bow));
+    var t_bow = _shabda_words_a(a, "to will take took");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "bow", 1, 0, t_bow));
 
     # close: default = verb /kloʊz/, triggers = adjective /kloʊs/
-    var t_close = vec_new();
-    vec_push(t_close, "a");   vec_push(t_close, "the"); vec_push(t_close, "too");
-    vec_push(t_close, "very"); vec_push(t_close, "so"); vec_push(t_close, "how");
-    vec_push(t_close, "is");  vec_push(t_close, "was"); vec_push(t_close, "get");
-    vec_push(rules, shabda_heteronym_rule_new("close", 0, 1, t_close));
+    var t_close = _shabda_words_a(a, "a the too very so how is was get");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "close", 0, 1, t_close));
 
     # record: default = noun /rɛkərd/, triggers = verb /rɪkɔːrd/
-    var t_record = vec_new();
-    vec_push(t_record, "to");     vec_push(t_record, "will");   vec_push(t_record, "can");
-    vec_push(t_record, "could");  vec_push(t_record, "should"); vec_push(t_record, "would");
-    vec_push(t_record, "must");   vec_push(t_record, "please");
-    vec_push(rules, shabda_heteronym_rule_new("record", 1, 0, t_record));
+    var t_record = _shabda_words_a(a, "to will can could should would must please");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "record", 1, 0, t_record));
 
     # present: default = noun /prɛzənt/, triggers = verb /prɪzɛnt/
-    var t_present = vec_new();
-    vec_push(t_present, "to");     vec_push(t_present, "will");   vec_push(t_present, "can");
-    vec_push(t_present, "could");  vec_push(t_present, "should"); vec_push(t_present, "would");
-    vec_push(t_present, "must");   vec_push(t_present, "shall");
-    vec_push(rules, shabda_heteronym_rule_new("present", 0, 1, t_present));
+    var t_present = _shabda_words_a(a, "to will can could should would must shall");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "present", 0, 1, t_present));
 
     # refuse: default = noun /rɛfjuːs/, triggers = verb /rɪfjuːz/
-    var t_refuse = vec_new();
-    vec_push(t_refuse, "to");     vec_push(t_refuse, "will");   vec_push(t_refuse, "can");
-    vec_push(t_refuse, "could");  vec_push(t_refuse, "should"); vec_push(t_refuse, "would");
-    vec_push(t_refuse, "must");   vec_push(t_refuse, "i");
-    vec_push(rules, shabda_heteronym_rule_new("refuse", 1, 0, t_refuse));
+    var t_refuse = _shabda_words_a(a, "to will can could should would must i");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "refuse", 1, 0, t_refuse));
 
     # produce: default = noun /proʊduːs/, triggers = verb /prədjuːs/
-    var t_produce = vec_new();
-    vec_push(t_produce, "to");     vec_push(t_produce, "will");   vec_push(t_produce, "can");
-    vec_push(t_produce, "could");  vec_push(t_produce, "should"); vec_push(t_produce, "would");
-    vec_push(t_produce, "must");
-    vec_push(rules, shabda_heteronym_rule_new("produce", 1, 0, t_produce));
+    var t_produce = _shabda_words_a(a, "to will can could should would must");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "produce", 1, 0, t_produce));
 
     # object: default = noun /ɒbdʒɛkt/, triggers = verb /əbdʒɛkt/
-    var t_object = vec_new();
-    vec_push(t_object, "to");     vec_push(t_object, "will");   vec_push(t_object, "can");
-    vec_push(t_object, "could");  vec_push(t_object, "should"); vec_push(t_object, "would");
-    vec_push(t_object, "must");   vec_push(t_object, "i");      vec_push(t_object, "we");
-    vec_push(t_object, "they");
-    vec_push(rules, shabda_heteronym_rule_new("object", 0, 1, t_object));
+    var t_object = _shabda_words_a(a, "to will can could should would must i we they");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "object", 0, 1, t_object));
 
     # project: default = noun /prɒdʒɛkt/, triggers = verb /prədʒɛkt/
-    var t_project = vec_new();
-    vec_push(t_project, "to");     vec_push(t_project, "will");   vec_push(t_project, "can");
-    vec_push(t_project, "could");  vec_push(t_project, "should"); vec_push(t_project, "would");
-    vec_push(t_project, "must");
-    vec_push(rules, shabda_heteronym_rule_new("project", 0, 1, t_project));
+    var t_project = _shabda_words_a(a, "to will can could should would must");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "project", 0, 1, t_project));
 
     # permit: default = noun /pɜːrmɪt/, triggers = verb /pərmɪt/
-    var t_permit = vec_new();
-    vec_push(t_permit, "to");     vec_push(t_permit, "will");   vec_push(t_permit, "can");
-    vec_push(t_permit, "could");  vec_push(t_permit, "should"); vec_push(t_permit, "would");
-    vec_push(t_permit, "must");   vec_push(t_permit, "not");
-    vec_push(rules, shabda_heteronym_rule_new("permit", 0, 1, t_permit));
+    var t_permit = _shabda_words_a(a, "to will can could should would must not");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "permit", 0, 1, t_permit));
 
     # desert: default = noun /dɛzərt/, triggers = verb /dɪzɜːrt/
-    var t_desert = vec_new();
-    vec_push(t_desert, "to");     vec_push(t_desert, "will");   vec_push(t_desert, "can");
-    vec_push(t_desert, "could");  vec_push(t_desert, "should"); vec_push(t_desert, "would");
-    vec_push(t_desert, "must");   vec_push(t_desert, "don't");
-    vec_push(rules, shabda_heteronym_rule_new("desert", 0, 1, t_desert));
+    var t_desert = _shabda_words_a(a, "to will can could should would must don't");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "desert", 0, 1, t_desert));
 
     # minute: default = time /mɪnɪt/, triggers = adjective /maɪnjuːt/
-    var t_minute = vec_new();
     # Degree words only. "a" and "the" precede the noun far more often than the
     # adjective, so "wait a minute" said /maɪˈnjuːt/.
-    vec_push(t_minute, "very");
-    vec_push(t_minute, "most"); vec_push(t_minute, "so");  vec_push(t_minute, "how");
-    vec_push(t_minute, "extremely");
-    vec_push(rules, shabda_heteronym_rule_new("minute", 0, 1, t_minute));
+    var t_minute = _shabda_words_a(a, "very most so how extremely");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "minute", 0, 1, t_minute));
 
     # bass: default = music /beɪs/, triggers = fish /bæs/
-    var t_bass = vec_new();
     # Not "a" / "the": both senses take them ("the bass guitar" said the fish).
-    vec_push(t_bass, "caught");
-    vec_push(t_bass, "fishing"); vec_push(t_bass, "lake"); vec_push(t_bass, "sea");
-    vec_push(t_bass, "striped"); vec_push(t_bass, "largemouth");
-    vec_push(rules, shabda_heteronym_rule_new("bass", 0, 1, t_bass));
+    var t_bass = _shabda_words_a(a, "caught fishing lake sea striped largemouth");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "bass", 0, 1, t_bass));
 
     # wound: default = injury /wuːnd/, triggers = past of wind /waʊnd/
-    var t_wound = vec_new();
-    vec_push(t_wound, "he");  vec_push(t_wound, "she"); vec_push(t_wound, "they");
-    vec_push(t_wound, "i");   vec_push(t_wound, "we");  vec_push(t_wound, "had");
-    vec_push(t_wound, "was"); vec_push(t_wound, "were");
-    vec_push(rules, shabda_heteronym_rule_new("wound", 0, 1, t_wound));
+    var t_wound = _shabda_words_a(a, "he she they i we had was were");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "wound", 0, 1, t_wound));
 
     # dove: default = bird /dʌv/, triggers = past of dive /doʊv/
-    var t_dove = vec_new();
-    vec_push(t_dove, "he");  vec_push(t_dove, "she"); vec_push(t_dove, "they");
-    vec_push(t_dove, "i");   vec_push(t_dove, "we");  vec_push(t_dove, "then");
-    vec_push(t_dove, "and");
-    vec_push(rules, shabda_heteronym_rule_new("dove", 0, 1, t_dove));
+    var t_dove = _shabda_words_a(a, "he she they i we then and");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "dove", 0, 1, t_dove));
 
     # sow: default = verb plant /soʊ/, triggers = female pig /saʊ/
-    var t_sow = vec_new();
-    vec_push(t_sow, "a");   vec_push(t_sow, "the"); vec_push(t_sow, "old");
-    vec_push(t_sow, "fat");
-    vec_push(rules, shabda_heteronym_rule_new("sow", 0, 1, t_sow));
+    var t_sow = _shabda_words_a(a, "a the old fat");
+    _shabda_vec_push_a(a, rules, _shabda_heteronym_rule_new_a(a, "sow", 0, 1, t_sow));
 
     return rules;
 }
 
-# Cached lazy-init accessor for the rule table (vec of HeteronymRule*).
+# Cached lazy-init accessor for the rule table (vec of HeteronymRule*), kept for the
+# process on the freelist heap (see error.cyr). The pointer is stored with release and read
+# with acquire, so a thread that finds it finds the whole table behind it on aarch64 too;
+# two threads that both find none each build one, and either serves.
 #must_use
 fn _shabda_het_rules(): i64 {
-    if (_SHABDA_HET_TABLE == 0) {
-        _SHABDA_HET_TABLE = _shabda_het_build();
+    var t = atomic_load_acquire(&_SHABDA_HET_TABLE);
+    if (t == 0) {
+        t = _shabda_het_build_a(fl_allocator());
+        atomic_store_release(&_SHABDA_HET_TABLE, t);
     }
-    return _SHABDA_HET_TABLE;
+    return t;
 }
 
 # ================================================================
@@ -304,6 +255,7 @@ fn _shabda_het_rules(): i64 {
 # ================================================================
 #must_use
 fn shabda_heteronym_lookup(word): i64 {
+    if (word == 0) { return 0; }
     var rules = _shabda_het_rules();
     var i = 0;
     var n = vec_len(rules);
@@ -317,13 +269,13 @@ fn shabda_heteronym_lookup(word): i64 {
     return 0;
 }
 
-# 1 if `word` (cstr) is present in the trigger vec, else 0.
+# 1 if `word` (cstr), ASCII-lowercased, is present in the trigger vec, else 0.
 #must_use
 fn _shabda_het_triggers_contain(triggers, word): i64 {
     var i = 0;
     var n = vec_len(triggers);
     while (i < n) {
-        if (streq(vec_get(triggers, i), word) == 1) { return 1; }
+        if (_shabda_ascii_eq_lower(word, vec_get(triggers, i)) == 1) { return 1; }
         i = i + 1;
     }
     return 0;
@@ -334,28 +286,20 @@ fn _shabda_het_triggers_contain(triggers, word): i64 {
 #
 # Rust: scan the LAST <=3 preceding words (reverse .take(3)), lowercased; if any
 # matches a trigger, return context_variant, else default_variant.
-# preceding_words is a vec of cstr.
+# preceding_words is a vec of cstr. Allocates nothing. A rule of 0, which
+# shabda_heteronym_lookup gives for a word that has none, selects the first variant.
 # ================================================================
 #must_use
 fn shabda_select_variant(rule, preceding_words): i64 {
-    return _shabda_select_variant_a(default_alloc(), rule, preceding_words);
-}
-
-# shabda_select_variant, with every allocation drawn from Allocator `a`.
-#must_use
-fn _shabda_select_variant_a(a, rule, preceding_words): i64 {
+    if (rule == 0) { return 0; }
     var triggers = load64(rule + SHABDA_HET_TRIGGERS);
-    var len = vec_len(preceding_words);
+    var len = _shabda_vec_len(preceding_words);
     # last <=3, iterated from the nearest preceding word backwards
-    var count = 0;
     var i = len - 1;
-    while (i >= 0) {
-        if (count >= 3) { return load64(rule + SHABDA_HET_DEFAULT); }
-        var lower = _shabda_ascii_lower_a(a, vec_get(preceding_words, i));
-        if (_shabda_het_triggers_contain(triggers, lower) == 1) {
+    while (i >= 0 && i >= len - 3) {
+        if (_shabda_het_triggers_contain(triggers, vec_get(preceding_words, i)) == 1) {
             return load64(rule + SHABDA_HET_CONTEXT);
         }
-        count = count + 1;
         i = i - 1;
     }
     return load64(rule + SHABDA_HET_DEFAULT);
@@ -370,13 +314,6 @@ fn _shabda_select_variant_a(a, rule, preceding_words): i64 {
 # ================================================================
 #must_use
 fn shabda_select_phonemes(rule, preceding_words, pronunciations): i64 {
-    return _shabda_select_phonemes_a(default_alloc(), rule, preceding_words, pronunciations);
-}
-
-# shabda_select_phonemes, with every allocation drawn from Allocator `a`.
-#must_use
-fn _shabda_select_phonemes_a(a, rule, preceding_words, pronunciations): i64 {
-    var n = vec_len(pronunciations);
     # DIVERGENCE (hardening). Rust's fallback arm is `pronunciations[0]`, which
     # panics on an empty slice. Here vec_get(v, 0) on an empty vec reaches
     # lib/vec.cyr's _vec_die() -> syscall(SYS_EXIT, 1), which does not unwind and
@@ -386,18 +323,20 @@ fn _shabda_select_phonemes_a(a, rule, preceding_words, pronunciations): i64 {
     # caller-built entry can hold zero pronunciations. Returning an empty vec keeps
     # the crate's zero-panic contract (CLAUDE.md) and leaves the caller with
     # "no phonemes", which its rules fallback already handles.
-    if (n == 0) { return vec_new_a(a); }
-    return shbdk_pronunciation_phonemes(_shabda_select_pronunciation_a(a, rule, preceding_words, pronunciations));
+    var pron = _shabda_select_pronunciation(rule, preceding_words, pronunciations);
+    if (pron == 0) { return _shabda_vec_new_a(default_alloc()); }
+    return shbdk_pronunciation_phonemes(pron);
 }
 
 # The Pronunciation* select_phonemes reads: the selected variant, or
 # pronunciations[0] when the index is out of range, or 0 when there is none. The
-# engine reads the dictionary's stress from it (shabdakosh 3.2.0).
+# engine reads the dictionary's stress from it (shabdakosh 3.2.0). A caller's own rule can
+# hold any index: through 3.2.0 a negative one reached vec_get, which ends the process.
 #must_use
-fn _shabda_select_pronunciation_a(a, rule, preceding_words, pronunciations): i64 {
-    var n = vec_len(pronunciations);
+fn _shabda_select_pronunciation(rule, preceding_words, pronunciations): i64 {
+    var n = _shabda_vec_len(pronunciations);
     if (n == 0) { return 0; }
-    var idx = _shabda_select_variant_a(a, rule, preceding_words);
-    if (idx < n) { return vec_get(pronunciations, idx); }
+    var idx = shabda_select_variant(rule, preceding_words);
+    if (idx >= 0 && idx < n) { return vec_get(pronunciations, idx); }
     return vec_get(pronunciations, 0);
 }

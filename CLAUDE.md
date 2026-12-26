@@ -35,13 +35,13 @@ This file (`CLAUDE.md`) is durable rules.
 
 ## Consumers
 
-dhvani (audio engine), vansh (voice AI shell), and any AGNOS component needing
-text-to-speech. Consumers pull `dist/shabda.cyr` (the distlib bundle).
+dhvani (audio engine), hoosh (LLM gateway), vansh (voice AI shell), and any AGNOS component
+needing text-to-speech. Consumers pull `dist/shabda.cyr` (the distlib bundle).
 
 ## Dependencies
 
-- **shabdakosh** (`shbdk_*`) — pronunciation dictionary (dict lookup, ARPABET/IPA, heteronym pronunciations, lexical stress, `SHBDK_ERR_*` codes). Consumed by engine/heteronym/error. Folds hisab/goonj/naad. Declared `optional` — `cyrius deps` does NOT refresh `lib/shabdakosh.cyr`; copy it by hand, see [ADR-0001](docs/adr/0001-shabdakosh-declared-optional.md).
-- **svara** (`SVARA_PH_*`) — phoneme identities (the `PhonemeEvent`-compat contract), phoneme class/duration, stress, intonation, and the sequence/voice/render surface for `speak()`. Folds hashmap/bayan.
+- **shabdakosh** (`shbdk_*`) — pronunciation dictionary (dict lookup, ARPABET/IPA, heteronym pronunciations, lexical stress, `SHBDK_ERR_*` codes). Consumed by engine/heteronym/error. Its bundle needs svara and varna in scope.
+- **svara** (`SVARA_PH_*`) — phoneme identities (the `PhonemeEvent`-compat contract), phoneme class/duration, stress, intonation, and the sequence/voice/render surface for `speak()`. Brings hisab/goonj/naad.
 - **varna** — phoneme inventories, phonotactics, and script detection. Consumed by validate and `detect_language`.
 
 ## Scaffolding
@@ -65,7 +65,7 @@ cyrius distlib                           # regenerate dist/shabda.cyr
 - **Correctness over cleverness** — never change output silently: every consumer-visible output change goes in the CHANGELOG.
 - **Dictionary-first, rules as fallback** — accuracy over speed.
 - Test after every change, not after the feature is "done"; ONE change at a time — never bundle unrelated changes.
-- Build with `cyrius build`, not raw `cat file | cc5` — the manifest auto-resolves deps.
+- Build with `cyrius build`, not raw `cat file | cycc` — the manifest auto-resolves deps.
 - Source files only need project includes — stdlib auto-resolves from `cyrius.cyml`.
 - `var buf[N]` = N **bytes**, not N entries.
 - **Prefix everything** `shabda_`/`SHABDA_`/`Shabda` — the distlib links flat (coexists with `shbdk_` from shabdakosh, `SVARA_PH_*` from svara, and varna's bare symbols). shabda OWNS the `shabda_` namespace.
@@ -79,7 +79,7 @@ cyrius distlib                           # regenerate dist/shabda.cyr
 - **No feature flags** — CYRIUS has none, so varna validation / detection and every other capability are always compiled into the one bundle (the Rust `std`/`varna`/`json`/`logging`/`full` gates collapse).
 - **Never skip benchmarks** before claiming a performance change.
 - **Measure accuracy before claiming it.** Score a rule, stress or text change against gold pronunciations: the 10,617 CMUdict words of shabdakosh's `data/cmudict-5k.txt` (tune on one half, report the other), and varna's Swadesh lists for the other languages. Keep a change only when no gold word gets worse without a stated reason. `docs/development/state.md` (Tests) gives the method.
-- **A conversion allocates only through its Allocator.** Every fn `shabda_convert_with_a` reaches takes the Allocator `a` first and allocates through it (`alloc_via`, `vec_new_a`, `_shabda_vec_push_a`, `_shabda_str_cstr_a`, …), never through `alloc`, `vec_new`, `vec_push` or a stdlib call that copies onto the default heap (`str_cstr`, `str_lower_cstr`). The non-`_a` public form is a one-line wrapper over `default_alloc()`. A table built once and shared, such as the heteronym rules or a varna inventory, is built in `shabda_g2p_new`, never on first use, so it never lands in a caller's arena. Arena memory is not zeroed after a reset, so never read a field of a fresh allocation before writing it. `tests/allocator.tcyr`, `tests/engine.tcyr` and `cyrius fuzz` check all of this.
+- **A conversion allocates only through its Allocator.** Every fn `shabda_convert_with_a` reaches takes the Allocator `a` first and allocates through it with the helpers in `src/error.cyr` (`_shabda_alloc_a`, `_shabda_vec_new_a`, `_shabda_vec_push_a`, `_shabda_str_cstr_a`, …), which end the process when it refuses. `alloc_via` and `vec_new_a` give 0 then, so new code does not call them, and never `alloc`, `vec_new`, `vec_push` or a stdlib call that copies onto the default heap (`str_cstr`, `str_lower_cstr`). The non-`_a` public form is a one-line wrapper over `default_alloc()`. A table built once and shared, such as the heteronym rules or a varna inventory, is built in `shabda_g2p_new`, never on first use, so it never lands in a caller's arena, and through `_shabda_kept0` / `_shabda_kept1`, so it does not go with an allocation scope the caller has open (`tests/scope.tcyr`). Arena memory is not zeroed after a reset, so never read a field of a fresh allocation before writing it. `tests/allocator.tcyr`, `tests/engine.tcyr` and `cyrius fuzz` check all of this.
 
 ## Module Structure
 
@@ -122,5 +122,5 @@ Description.
 - [`docs/guides/`](docs/guides/) — Task-oriented how-tos
 - [`docs/examples/`](docs/examples/) — Runnable examples
 - [`docs/development/state.md`](docs/development/state.md) — Live state
-- [`docs/development/roadmap.md`](docs/development/roadmap.md) — Milestones through v1.0
+- [`docs/development/roadmap.md`](docs/development/roadmap.md) — Open work, in order
 

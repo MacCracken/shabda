@@ -23,7 +23,8 @@ var SHABDA_SYLLABLE_CODA    = 16;
 var SHABDA_SYLLABLE_SIZE    = 24;
 
 # ---- Syllable constructor / accessors ----------------------------------------
-# Build a syllable from an onset vec, a nucleus ordinal, and a coda vec.
+# Build a syllable from an onset vec, a nucleus ordinal, and a coda vec. An onset or a coda
+# of 0 is an empty one.
 #must_use
 fn shabda_syllable_new(onset, nucleus, coda): i64 {
     return _shabda_syllable_new_a(default_alloc(), onset, nucleus, coda);
@@ -32,7 +33,9 @@ fn shabda_syllable_new(onset, nucleus, coda): i64 {
 # shabda_syllable_new, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_syllable_new_a(a, onset, nucleus, coda): i64 {
-    var s = alloc_via(a, SHABDA_SYLLABLE_SIZE);
+    if (onset == 0) { onset = _shabda_vec_new_a(a); }
+    if (coda == 0) { coda = _shabda_vec_new_a(a); }
+    var s = _shabda_alloc_a(a, SHABDA_SYLLABLE_SIZE);
     store64(s + SHABDA_SYLLABLE_ONSET, onset);
     store64(s + SHABDA_SYLLABLE_NUCLEUS, nucleus);
     store64(s + SHABDA_SYLLABLE_CODA, coda);
@@ -71,9 +74,9 @@ fn shabda_syllable_is_heavy(s): i64 {
 # All phonemes in this syllable (onset ++ [nucleus] ++ coda) as a fresh vec.
 #must_use
 fn shabda_syllable_phonemes(s): i64 {
-    var out = vec_new();
     var onset = load64(s + SHABDA_SYLLABLE_ONSET);
     var coda = load64(s + SHABDA_SYLLABLE_CODA);
+    var out = _shabda_vec_cap_a(default_alloc(), vec_len(onset) + 1 + vec_len(coda));
     var i = 0;
     var n = vec_len(onset);
     while (i < n) {
@@ -128,9 +131,11 @@ fn _shabda_sonority(ph): i64 {
     return 1;
 }
 
-# Copy v[start..end] into a fresh vec (guarded: empty if start >= end).
+# Copy v[start..end] into a fresh vec (guarded: empty if start >= end) that holds no more
+# than it needs: most onsets and codas are one consonant or none, and through 3.2.0 each
+# took room for 16.
 fn _shabda_slice_a(a, v, start, end): i64 {
-    var out = vec_new_a(a);
+    var out = _shabda_vec_cap_a(a, end - start);
     var i = start;
     while (i < end) {
         _shabda_vec_push_a(a, out, vec_get(v, i));
@@ -192,8 +197,8 @@ fn _shabda_syllable_en_onset2(c0, c1): i64 {
     return 0;
 }
 
-# 1 if v[start..end) is c0 legal English onset: any one consonant but ŋ, c0 pair
-# _shabda_syllable_en_onset2 allows, or s + p / t / k + c0 glide or liquid (split, stray,
+# 1 if v[start..end) is a legal English onset: any one consonant but ŋ, a pair
+# _shabda_syllable_en_onset2 allows, or s + p / t / k + a glide or liquid (split, stray,
 # scream, squid, spew, stew, skew). English has no onset of four.
 fn _shabda_syllable_en_onset_range(v, start, end): i64 {
     var n = end - start;
@@ -218,7 +223,7 @@ fn _shabda_syllable_en_onset_range(v, start, end): i64 {
     return 0;
 }
 
-# 1 if v[start..end) is c0 legal onset by the Sonority Sequencing Principle: sonority
+# 1 if v[start..end) is a legal onset by the Sonority Sequencing Principle: sonority
 # rises strictly toward the nucleus, except that c0 sibilant (s ʃ ʂ) may precede an
 # obstruent (German Stein /ʃt/, Sanskrit sthāna /st/, Hindi spaṣṭ /sp/).
 fn _shabda_ssp_onset_range(v, start, end): i64 {
@@ -234,7 +239,7 @@ fn _shabda_ssp_onset_range(v, start, end): i64 {
     return 1;
 }
 
-# 1 if v[start..end) is c0 legal Spanish onset (see _shabda_onset_mode).
+# 1 if v[start..end) is a legal Spanish onset (see _shabda_onset_mode).
 fn _shabda_es_onset_range(v, start, end): i64 {
     var n = end - start;
     if (n <= 1) { return 1; }
@@ -256,12 +261,19 @@ fn _shabda_onset_ok_range(v, start, end, mode): i64 {
     if (mode == SHABDA_ONSET_ENGLISH) { return _shabda_syllable_en_onset_range(v, start, end); }
     # SHABDA_ONSET_AUTO (and any other value): English's table when every consonant is
     # English's, the sonority rule otherwise.
-    var k = start;
-    while (k < end) {
-        if (_shabda_is_english_consonant(vec_get(v, k)) == 0) { return _shabda_ssp_onset_range(v, start, end); }
-        k = k + 1;
-    }
+    if (_shabda_foreign_consonants_end(v, start, end) > start) { return _shabda_ssp_onset_range(v, start, end); }
     return _shabda_syllable_en_onset_range(v, start, end);
+}
+
+# The index after the last consonant of v[start..end) that is not one of English's, or
+# `start` when all of them are.
+fn _shabda_foreign_consonants_end(v, start, end): i64 {
+    var k = end;
+    while (k > start) {
+        if (_shabda_is_english_consonant(vec_get(v, k - 1)) == 0) { return k; }
+        k = k - 1;
+    }
+    return start;
 }
 
 # Checks if v[start..end) is a legal onset (the language-free rule syllabify uses):
@@ -286,11 +298,24 @@ fn _shabda_is_legal_onset(cluster): i64 {
 fn _shabda_max_onset_mode_range(v, start, end, mode): i64 {
     if (end <= start) { return 0; }
 
+    # The language-free rule asks of every start whether a consonant that is not English's
+    # comes after it. One walk answers for all of them: through 3.2.0 each start walked the
+    # rest of the cluster again, and one of 32,768 consonants took about ten seconds.
+    var auto = (mode != SHABDA_ONSET_ENGLISH) & (mode != SHABDA_ONSET_SPANISH);
+    auto = auto & (mode != SHABDA_ONSET_SINGLE) & (mode != SHABDA_ONSET_SSP);
+    var foreign_end = start;
+    if (auto == 1) { foreign_end = _shabda_foreign_consonants_end(v, start, end); }
+
     # Try from the full range down to 1 consonant. Rust borrows &cluster[i..]
     # here; we pass the bounds instead of copying.
     var i = start;
     while (i < end) {
-        if (_shabda_onset_ok_range(v, i, end, mode) == 1) {
+        var m = mode;
+        if (auto == 1) {
+            m = SHABDA_ONSET_ENGLISH;
+            if (i < foreign_end) { m = SHABDA_ONSET_SSP; }
+        }
+        if (_shabda_onset_ok_range(v, i, end, m) == 1) {
             return end - i;
         }
         i = i + 1;
@@ -346,12 +371,12 @@ fn _shabda_syllabify_for_a(a, phonemes, language): i64 {
 # The syllabifier, under onset rule `mode` (SHABDA_ONSET_*).
 #must_use
 fn _shabda_syllabify_mode_a(a, phonemes, mode): i64 {
-    var out = vec_new_a(a);
-    var n = vec_len(phonemes);
+    var out = _shabda_vec_new_a(a);
+    var n = _shabda_vec_len(phonemes);
     if (n == 0) { return out; }
 
     # Find indices of all nuclei (vowels and diphthongs).
-    var nuclei = vec_new_a(a);
+    var nuclei = _shabda_vec_new_a(a);
     var i = 0;
     while (i < n) {
         if (_shabda_is_nucleus(vec_get(phonemes, i)) == 1) {
@@ -389,7 +414,7 @@ fn _shabda_syllabify_mode_a(a, phonemes, mode): i64 {
         var nucleus = vec_get(phonemes, nucleus_idx);
 
         # coda
-        var coda = vec_new_a(a);
+        var coda = 0;
         if (syl_idx < nn - 1) {
             var next_nucleus = vec_get(nuclei, syl_idx + 1);
             # Rust borrows &phonemes[nucleus_idx+1..next_nucleus]; pass the bounds.

@@ -58,19 +58,12 @@ fn _shabda_prosody_f64_clamp(x, lo, hi): i64 {
     return x;
 }
 
-# svara_phoneme_event_new(phoneme, duration, stress) with the event drawn from
-# Allocator `a`. svara's constructor takes no allocator, so this builds the same
-# record through svara's public struct: sizeof(SvPhonemeEvent) bytes, each field
-# set with svara's own setter, the tone to SVARA_TONE_NONE as svara sets it.
-# tests/prosody.tcyr compares the two byte for byte, so a field svara adds later
-# fails a test instead of reading as zero.
+# svara's PhonemeEvent from Allocator `a`, never 0: a refused one ends the process, as every
+# refused allocation does (error.cyr).
 #must_use
-fn _shabda_event_new_a(a, phoneme, duration, stress): i64 {
-    var e = alloc_via(a, sizeof(SvPhonemeEvent));
-    SvPhonemeEvent_set_phoneme(e, phoneme);
-    SvPhonemeEvent_set_duration(e, duration);
-    SvPhonemeEvent_set_stress(e, stress);
-    SvPhonemeEvent_set_tone(e, SVARA_TONE_NONE);
+fn _shabda_event_a(a, phoneme, duration, stress): i64 {
+    var e = svara_phoneme_event_new_a(a, phoneme, duration, stress);
+    if (e == 0) { _shabda_alloc_refused("shabda: event alloc failed\n", 27); }
     return e;
 }
 
@@ -86,9 +79,9 @@ fn shabda_assign_stress(phonemes, is_content_word): i64 {
 # shabda_assign_stress, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_assign_stress_a(a, phonemes, is_content_word): i64 {
-    var events = vec_new_a(a);
+    var n = _shabda_vec_len(phonemes);
+    var events = _shabda_vec_cap_a(a, n);
     var found_primary = 0;
-    var n = vec_len(phonemes);
     var i = 0;
     while (i < n) {
         var ph = vec_get(phonemes, i);
@@ -104,7 +97,7 @@ fn _shabda_assign_stress_a(a, phonemes, is_content_word): i64 {
         } else {
             stress = SVARA_STRESS_UNSTRESSED;
         }
-        _shabda_vec_push_a(a, events, _shabda_event_new_a(a, ph, dur, stress));
+        _shabda_vec_push_a(a, events, _shabda_event_a(a, ph, dur, stress));
         i = i + 1;
     }
     return events;
@@ -122,8 +115,8 @@ fn shabda_assign_stress_syllabic(syllables, is_content_word): i64 {
 # shabda_assign_stress_syllabic, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_assign_stress_syllabic_a(a, syllables, is_content_word): i64 {
-    var events = vec_new_a(a);
-    var len = vec_len(syllables);
+    var events = _shabda_vec_new_a(a);
+    var len = _shabda_vec_len(syllables);
     if (len == 0) { return events; }
 
     # Determine which syllable index gets primary stress.
@@ -163,13 +156,13 @@ fn _shabda_assign_stress_syllabic_a(a, syllables, is_content_word): i64 {
         while (oi < on) {
             var oph = vec_get(onset, oi);
             var odur = svara_phoneme_duration(oph);
-            _shabda_vec_push_a(a, events, _shabda_event_new_a(a, oph, odur, SVARA_STRESS_UNSTRESSED));
+            _shabda_vec_push_a(a, events, _shabda_event_a(a, oph, odur, SVARA_STRESS_UNSTRESSED));
             oi = oi + 1;
         }
         # Nucleus: carries the syllable's stress.
         var nuc = shabda_syllable_nucleus(syllable);
         var ndur = svara_phoneme_duration(nuc);
-        _shabda_vec_push_a(a, events, _shabda_event_new_a(a, nuc, ndur, syl_stress));
+        _shabda_vec_push_a(a, events, _shabda_event_a(a, nuc, ndur, syl_stress));
         # Coda: unstressed.
         var coda = shabda_syllable_coda(syllable);
         var cn = vec_len(coda);
@@ -177,7 +170,7 @@ fn _shabda_assign_stress_syllabic_a(a, syllables, is_content_word): i64 {
         while (ci < cn) {
             var cph = vec_get(coda, ci);
             var cdur = svara_phoneme_duration(cph);
-            _shabda_vec_push_a(a, events, _shabda_event_new_a(a, cph, cdur, SVARA_STRESS_UNSTRESSED));
+            _shabda_vec_push_a(a, events, _shabda_event_a(a, cph, cdur, SVARA_STRESS_UNSTRESSED));
             ci = ci + 1;
         }
 
@@ -469,7 +462,7 @@ fn _shabda_prosody_en_primary_idx(word, phonemes, syllables): i64 {
 # coda are unstressed.
 #must_use
 fn _shabda_stress_events_a(a, syllables, primary_idx): i64 {
-    var events = vec_new_a(a);
+    var events = _shabda_vec_new_a(a);
     var len = vec_len(syllables);
     var syl_idx = 0;
     while (syl_idx < len) {
@@ -480,17 +473,17 @@ fn _shabda_stress_events_a(a, syllables, primary_idx): i64 {
         var oi = 0;
         while (oi < vec_len(onset)) {
             var oph = vec_get(onset, oi);
-            var oev = _shabda_event_new_a(a, oph, svara_phoneme_duration(oph), SVARA_STRESS_UNSTRESSED);
+            var oev = _shabda_event_a(a, oph, svara_phoneme_duration(oph), SVARA_STRESS_UNSTRESSED);
             _shabda_vec_push_a(a, events, oev);
             oi = oi + 1;
         }
         var nuc = shabda_syllable_nucleus(syllable);
-        _shabda_vec_push_a(a, events, _shabda_event_new_a(a, nuc, svara_phoneme_duration(nuc), syl_stress));
+        _shabda_vec_push_a(a, events, _shabda_event_a(a, nuc, svara_phoneme_duration(nuc), syl_stress));
         var coda = shabda_syllable_coda(syllable);
         var ci = 0;
         while (ci < vec_len(coda)) {
             var cph = vec_get(coda, ci);
-            var cev = _shabda_event_new_a(a, cph, svara_phoneme_duration(cph), SVARA_STRESS_UNSTRESSED);
+            var cev = _shabda_event_a(a, cph, svara_phoneme_duration(cph), SVARA_STRESS_UNSTRESSED);
             _shabda_vec_push_a(a, events, cev);
             ci = ci + 1;
         }
@@ -504,16 +497,16 @@ fn _shabda_stress_events_a(a, syllables, primary_idx): i64 {
 # puts it (see the notes above) on a content word, and none on a function word.
 #must_use
 fn shabda_assign_stress_english(word, syllables, is_content_word): i64 {
-    return _shabda_assign_stress_english_a(default_alloc(), word, syllables, is_content_word);
+    return _shabda_assign_stress_english_a(default_alloc(), _shabda_text(word), syllables, is_content_word);
 }
 
 # shabda_assign_stress_english, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_assign_stress_english_a(a, word, syllables, is_content_word): i64 {
-    if (vec_len(syllables) == 0) { return vec_new_a(a); }
+    if (_shabda_vec_len(syllables) == 0) { return _shabda_vec_new_a(a); }
     if (is_content_word == 0) { return _shabda_stress_events_a(a, syllables, SHABDA_NO_STRESS_IDX); }
     # The syllables' phonemes in order, for the suffix tests.
-    var ph = vec_new_a(a);
+    var ph = _shabda_vec_new_a(a);
     var i = 0;
     while (i < vec_len(syllables)) {
         var syl = vec_get(syllables, i);
@@ -554,8 +547,8 @@ fn shabda_assign_stress_dictionary(phonemes, stress, is_content_word): i64 {
 # shabda_assign_stress_dictionary, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_assign_stress_dictionary_a(a, phonemes, stress, is_content_word): i64 {
-    var events = vec_new_a(a);
-    var n = vec_len(phonemes);
+    var n = _shabda_vec_len(phonemes);
+    var events = _shabda_vec_cap_a(a, n);
     var sn = 0;
     if (stress != 0 && is_content_word != 0) { sn = vec_len(stress); }
     var i = 0;
@@ -567,7 +560,7 @@ fn _shabda_assign_stress_dictionary_a(a, phonemes, stress, is_content_word): i64
             if (d == SHABDA_DICT_STRESS_PRIMARY) { st = SVARA_STRESS_PRIMARY; }
             if (d == SHABDA_DICT_STRESS_SECONDARY) { st = SVARA_STRESS_SECONDARY; }
         }
-        _shabda_vec_push_a(a, events, _shabda_event_new_a(a, ph, svara_phoneme_duration(ph), st));
+        _shabda_vec_push_a(a, events, _shabda_event_a(a, ph, svara_phoneme_duration(ph), st));
         i = i + 1;
     }
     return events;
@@ -578,48 +571,42 @@ fn _shabda_assign_stress_dictionary_a(a, phonemes, stress, is_content_word): i64
 # function words. Compares the ASCII-lowercased word against the function set.
 #must_use
 fn shabda_is_content_word(word): i64 {
-    return _shabda_is_content_word_a(default_alloc(), word);
-}
-
-# shabda_is_content_word, with every allocation drawn from Allocator `a`.
-#must_use
-fn _shabda_is_content_word_a(a, word): i64 {
-    var w = _shabda_ascii_lower_a(a, word);
-    if (streq(w, "a") == 1) { return 0; }
-    if (streq(w, "an") == 1) { return 0; }
-    if (streq(w, "the") == 1) { return 0; }
-    if (streq(w, "is") == 1) { return 0; }
-    if (streq(w, "am") == 1) { return 0; }
-    if (streq(w, "are") == 1) { return 0; }
-    if (streq(w, "was") == 1) { return 0; }
-    if (streq(w, "were") == 1) { return 0; }
-    if (streq(w, "be") == 1) { return 0; }
-    if (streq(w, "been") == 1) { return 0; }
-    if (streq(w, "to") == 1) { return 0; }
-    if (streq(w, "of") == 1) { return 0; }
-    if (streq(w, "in") == 1) { return 0; }
-    if (streq(w, "on") == 1) { return 0; }
-    if (streq(w, "at") == 1) { return 0; }
-    if (streq(w, "by") == 1) { return 0; }
-    if (streq(w, "for") == 1) { return 0; }
-    if (streq(w, "and") == 1) { return 0; }
-    if (streq(w, "or") == 1) { return 0; }
-    if (streq(w, "but") == 1) { return 0; }
-    if (streq(w, "if") == 1) { return 0; }
-    if (streq(w, "it") == 1) { return 0; }
-    if (streq(w, "he") == 1) { return 0; }
-    if (streq(w, "she") == 1) { return 0; }
-    if (streq(w, "we") == 1) { return 0; }
-    if (streq(w, "they") == 1) { return 0; }
-    if (streq(w, "that") == 1) { return 0; }
-    if (streq(w, "this") == 1) { return 0; }
-    if (streq(w, "with") == 1) { return 0; }
-    if (streq(w, "not") == 1) { return 0; }
-    if (streq(w, "do") == 1) { return 0; }
-    if (streq(w, "did") == 1) { return 0; }
-    if (streq(w, "has") == 1) { return 0; }
-    if (streq(w, "had") == 1) { return 0; }
-    if (streq(w, "have") == 1) { return 0; }
+    if (word == 0) { return 1; }
+    if (_shabda_ascii_eq_lower(word, "a") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "an") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "the") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "is") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "am") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "are") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "was") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "were") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "be") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "been") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "to") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "of") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "in") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "on") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "at") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "by") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "for") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "and") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "or") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "but") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "if") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "it") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "he") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "she") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "we") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "they") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "that") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "this") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "with") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "not") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "do") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "did") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "has") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "had") == 1) { return 0; }
+    if (_shabda_ascii_eq_lower(word, "have") == 1) { return 0; }
     return 1;
 }
 
@@ -630,7 +617,7 @@ fn _shabda_is_content_word_a(a, word): i64 {
 # allocation per event per call, out of a bump allocator that never frees, where the
 # oracle allocates nothing.
 fn shabda_apply_emphasis(events): i64 {
-    var n = vec_len(events);
+    var n = _shabda_vec_len(events);
     var i = 0;
     while (i < n) {
         var e = vec_get(events, i);
@@ -651,7 +638,7 @@ fn shabda_apply_rate(events, target_wpm): i64 {
     var clamped_wpm = _shabda_prosody_f64_clamp(target_wpm, SHABDA_PROSODY_MIN_WPM, SHABDA_PROSODY_MAX_WPM);
     var scale = f64_div(SHABDA_PROSODY_DEFAULT_WPM, clamped_wpm);
 
-    var n = vec_len(events);
+    var n = _shabda_vec_len(events);
     var i = 0;
     while (i < n) {
         var e = vec_get(events, i);
@@ -670,13 +657,14 @@ fn shabda_apply_rate(events, target_wpm): i64 {
 # ---- apply_timing ------------------------------------------------------------
 # Scale each event's duration by a per-category factor from a TimingProfile:
 # silence -> pause_scale, vowel-like -> vowel_scale, else consonant_scale. The
-# profile stores three f64-bit scales at the SHABDA_TIMING_* offsets.
+# profile stores three f64-bit scales at the SHABDA_TIMING_* offsets; 0 changes nothing.
 fn shabda_apply_timing(events, profile): i64 {
+    if (profile == 0) { return 0; }
     var vowel_scale = load64(profile + SHABDA_TIMING_VOWEL);
     var consonant_scale = load64(profile + SHABDA_TIMING_CONSONANT);
     var pause_scale = load64(profile + SHABDA_TIMING_PAUSE);
 
-    var n = vec_len(events);
+    var n = _shabda_vec_len(events);
     var i = 0;
     while (i < n) {
         var e = vec_get(events, i);

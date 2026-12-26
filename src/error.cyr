@@ -163,6 +163,41 @@ fn shabda_is_ws_cp(cp): i64 {
     return 0;
 }
 
+# The code point at byte pointer `p`, in a NUL-terminated text, into *out_cp. Returns the
+# bytes it takes, 1..4, or 0 at the NUL.
+#
+# Every decoding in the library goes through here, and it is the stdlib's strict decoder:
+# bytes that are not UTF-8 (a stray or missing continuation byte, an overlong form, a
+# surrogate, a value past U+10FFFF) read as U+FFFD, one for each bad sequence, and the
+# character after them is read as itself. Through 3.2.0 the lead byte alone decided how many
+# bytes a character took: "\xE2. No" lost its full stop and its space, the overlong
+# \xC0\x80 read as NUL and ended the text, and \xC0\xB1 was the digit 1.
+#
+# The length given to it is 4, not the text's: it reads a byte only when the ones before it
+# were valid, and a NUL is no valid continuation, so it never reads past the terminator.
+fn _shabda_utf8_next(p, out_cp): i64 {
+    var b0 = load8(p);
+    if (b0 == 0) { return 0; }
+    if (b0 < 0x80) { store64(out_cp, b0); return 1; }
+    var n = unicode_decode_utf8(p, 0, 4, out_cp);
+    if (n < 0) { return 0 - n; }
+    return n;
+}
+
+# `text`, or the empty text when it is 0: the text functions have no error to return.
+#must_use
+fn _shabda_text(text): cstring {
+    if (text == 0) { return ""; }
+    return text;
+}
+
+# The elements of vec `v`, of which a 0 has none.
+#must_use
+fn _shabda_vec_len(v): i64 {
+    if (v == 0) { return 0; }
+    return vec_len(v);
+}
+
 # Byte length of the whitespace codepoint starting at buf[i], or 0 if buf[i] does
 # not begin one. `end` bounds the read, so a sequence truncated by the end of the
 # buffer decodes to nothing rather than reading past it. An invalid or overlong
@@ -171,28 +206,12 @@ fn shabda_is_ws_cp(cp): i64 {
 #must_use
 fn shabda_ws_len_at(buf, i, end): i64 {
     if (i >= end) { return 0; }
-    var b0 = load8(buf + i) & 0xFF;
-    if (b0 < 0x80) {
-        if (shabda_is_ws_cp(b0) == 1) { return 1; }
-        return 0;
-    }
-    if (b0 >= 0xC2 && b0 <= 0xDF) {
-        if (i + 1 >= end) { return 0; }
-        var b1 = load8(buf + i + 1) & 0xFF;
-        if (b1 < 0x80 || b1 > 0xBF) { return 0; }
-        if (shabda_is_ws_cp(((b0 & 0x1F) << 6) | (b1 & 0x3F)) == 1) { return 2; }
-        return 0;
-    }
-    if (b0 >= 0xE0 && b0 <= 0xEF) {
-        if (i + 2 >= end) { return 0; }
-        var c1 = load8(buf + i + 1) & 0xFF;
-        var c2 = load8(buf + i + 2) & 0xFF;
-        if (c1 < 0x80 || c1 > 0xBF) { return 0; }
-        if (c2 < 0x80 || c2 > 0xBF) { return 0; }
-        if (shabda_is_ws_cp(((b0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F)) == 1) { return 3; }
-        return 0;
-    }
-    return 0;                                          # 4-byte: no White_Space there
+    var b0 = load8(buf + i);
+    if (b0 < 0x80) { return shabda_is_ws_cp(b0); }
+    var cp[8];
+    var n = unicode_decode_utf8(buf, i, end, &cp);
+    if (n > 0 && shabda_is_ws_cp(load64(&cp)) == 1) { return n; }
+    return 0;
 }
 
 # Byte length of the whitespace codepoint ENDING at buf[end-1], or 0. Walks back
@@ -222,31 +241,81 @@ fn shabda_ws_len_before(buf, start, end): i64 {
 # taking the Allocator first, in the stdlib's `vec_new_a` / `alloc_via`
 # convention. The original fn is a one-line wrapper over `default_alloc()`, so
 # the two share one body and the original allocates exactly what it did before.
-# The helpers below stand in for the stdlib calls whose `_a` form behaves
-# differently: `vec_push` and `str_builder_add_cstr` end the process when a grow
-# is refused, while their `_a` forms return -1 and the caller carries on with the
-# value missing, and `str_cstr` and `str_lower_cstr` copy onto the default heap
-# with no `_a` form at all.
+# The helpers below stand in for the stdlib calls whose `_a` form leaves a refused
+# allocation to the caller (`alloc_via`, `vec_new_a` and `str_builder_new_a` give 0,
+# `vec_push_a` and `str_builder_add_cstr_a` give -1), and for `str_cstr` and
+# `str_lower_cstr`, which copy onto the default heap with no `_a` form at all.
+#
+# A refused allocation ends the process, wherever it comes, as it does in the stdlib's
+# vec_push: a conversion has no error that says so, and going on would either write
+# through address 0 or give the caller the events of part of its text. So every allocation
+# in the library goes through these helpers. Through 3.2.0 most did not, and a conversion
+# whose Allocator refused faulted or returned ok with events missing.
 # ================================================================
 
 # End the process over a refused allocation, writing `msg` (`n` bytes) to stderr
-# and exiting with status 1, as the stdlib's aborting wrappers do.
+# and exiting with status 1. The whole process: a bare exit ends only the calling
+# thread on Linux, and a server would go on without the worker that converted.
 fn _shabda_alloc_refused(msg, n): i64 {
     syscall(SYS_WRITE, 2, msg, n);
-    syscall(SYS_EXIT, 1);
+    sys_exit_group(1);
     return 0;
 }
 
-# vec_push(v, val) with the grow drawn from `a`. A refused grow ends the process
-# with vec_push's own message, so the wrapper over default_alloc() behaves as
-# vec_push did.
+# `n` bytes from `a`, never 0.
+#must_use
+fn _shabda_alloc_a(a, n): i64 {
+    var size = n;
+    if (size < 1) { size = 1; }
+    var p = alloc_via(a, size);
+    if (p == 0) { _shabda_alloc_refused("shabda: alloc failed\n", 21); }
+    return p;
+}
+
+# An empty vec from `a`, with the stdlib's room for 16 elements; never 0.
+#must_use
+fn _shabda_vec_new_a(a): i64 {
+    var v = vec_new_a(a);
+    if (v == 0) { _shabda_alloc_refused("vec: alloc failed\n", 18); }
+    return v;
+}
+
+# An empty vec from `a` with room for `n` elements, for a caller that knows how many it
+# will push; never 0. With n 0 it takes only the 24-byte header, where vec_new takes 152.
+#must_use
+fn _shabda_vec_cap_a(a, n): i64 {
+    var cap = n;
+    if (cap < 0) { cap = 0; }
+    var v = vec_with_capacity_a(a, cap);
+    if (v == 0) { _shabda_alloc_refused("vec: alloc failed\n", 18); }
+    return v;
+}
+
+# vec_push(v, val) with the grow drawn from `a`.
 fn _shabda_vec_push_a(a, v, val): i64 {
     if (vec_push_a(a, v, val) < 0) { _shabda_alloc_refused("vec: alloc failed\n", 18); }
     return 0;
 }
 
-# str_builder_add_cstr(sb, cstr) with the grow drawn from `a`. A refused grow ends
-# the process with str_builder_add_cstr's own message.
+# The same three from the default heap, for the SSML parser and the constructors, which
+# take no Allocator.
+#must_use
+fn _shabda_alloc(n): i64 { return _shabda_alloc_a(default_alloc(), n); }
+
+#must_use
+fn _shabda_vec_new(): i64 { return _shabda_vec_new_a(default_alloc()); }
+
+fn _shabda_vec_push(v, val): i64 { return _shabda_vec_push_a(default_alloc(), v, val); }
+
+# str_builder_new() with the builder and its buffer drawn from `a`; never 0.
+#must_use
+fn _shabda_str_builder_a(a): i64 {
+    var sb = str_builder_new_a(a);
+    if (sb == 0) { _shabda_alloc_refused("str_builder: alloc failed\n", 26); }
+    return sb;
+}
+
+# str_builder_add_cstr(sb, cstr) with the grow drawn from `a`.
 fn _shabda_sb_add_cstr_a(a, sb, cstr): i64 {
     if (str_builder_add_cstr_a(a, sb, cstr) < 0) {
         _shabda_alloc_refused("str_builder: alloc failed\n", 26);
@@ -254,32 +323,115 @@ fn _shabda_sb_add_cstr_a(a, sb, cstr): i64 {
     return 0;
 }
 
-# str_cstr(s) with the copy drawn from `a`: a NUL-terminated copy of Str `s`'s
-# bytes, or 0 if the copy is refused.
+# The Str a builder holds, copied from `a`; never 0.
 #must_use
-fn _shabda_str_cstr_a(a, s): i64 {
-    var slen = str_len(s);
-    var buf = alloc_via(a, slen + 1);
-    if (buf == 0) { return 0; }
-    memcpy(buf, str_data(s), slen);
-    store8(buf + slen, 0);
+fn _shabda_str_build_a(a, sb): Str {
+    var s = str_builder_build_a(a, sb);
+    if (s == 0) { _shabda_alloc_refused("str_builder: alloc failed\n", 26); }
+    return s;
+}
+
+# A NUL-terminated copy, from `a`, of the `n` bytes at `p`; never 0.
+#must_use
+fn _shabda_copy_bytes_a(a, p, n): cstring {
+    var buf = _shabda_alloc_a(a, n + 1);
+    memcpy(buf, p, n);
+    store8(buf + n, 0);
     return buf;
 }
 
+# A Str over the `n` bytes at `p`, which it does not copy; its header from `a`, never 0.
+#must_use
+fn _shabda_str_new_a(a, p, n): Str {
+    var s = str_new_a(a, p, n);
+    if (s == 0) { _shabda_alloc_refused("shabda: alloc failed\n", 21); }
+    return s;
+}
+
+# str_cstr(s) with the copy drawn from `a`: a NUL-terminated copy of Str `s`'s bytes.
+#must_use
+fn _shabda_str_cstr_a(a, s): i64 {
+    return _shabda_copy_bytes_a(a, str_data(s), str_len(s));
+}
+
 # str_lower_cstr(s) with the copy drawn from `a`: a NUL-terminated copy of `s`
-# with 'A'..'Z' lowered and every other byte unchanged, or 0 if the copy is refused.
+# with 'A'..'Z' lowered and every other byte unchanged.
 #must_use
 fn _shabda_ascii_lower_a(a, s): i64 {
     var n = strlen(s);
-    var dst = alloc_via(a, n + 1);
-    if (dst == 0) { return 0; }
+    var dst = _shabda_copy_bytes_a(a, s, n);
     var i = 0;
     while (i < n) {
-        var c = load8(s + i);
-        if (c >= 65 && c <= 90) { c = c + 32; }
-        store8(dst + i, c);
+        var c = load8(dst + i);
+        if (c >= 65 && c <= 90) { store8(dst + i, c + 32); }
         i = i + 1;
     }
-    store8(dst + n, 0);
     return dst;
+}
+
+# The space-separated words of `list`, a vec of cstrs, all of it from Allocator `a`.
+#must_use
+fn _shabda_words_a(a, list): i64 {
+    var out = _shabda_vec_new_a(a);
+    var i = 0;
+    while (load8(list + i) != 0) {
+        var e = i;
+        while (load8(list + e) != 0 && load8(list + e) != 32) { e = e + 1; }
+        _shabda_vec_push_a(a, out, _shabda_copy_bytes_a(a, list + i, e - i));
+        i = e;
+        if (load8(list + i) == 32) { i = i + 1; }
+    }
+    return out;
+}
+
+# 1 if `s` with 'A'..'Z' lowered is `lower`, a cstr with no capitals: str_lower_cstr and
+# streq without the copy, for the questions that only answer yes or no.
+#must_use
+fn _shabda_ascii_eq_lower(s, lower): i64 {
+    var i = 0;
+    while (1 == 1) {
+        var c = load8(s + i);
+        if (c >= 65 && c <= 90) { c = c + 32; }
+        if (c != load8(lower + i)) { return 0; }
+        if (c == 0) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# ================================================================
+# Tables kept for the process.
+#
+# Some tables are built at first use and kept in a global. The first use can come inside a
+# caller's allocation scope (alloc_push, cyrius 6.7.19), where alloc() draws from the
+# caller's Allocator, and alloc_reset() takes back the whole default heap. A table built in
+# either place went with it, and the next conversion read freed memory and could crash. So
+# they are built on the freelist heap, which neither touches.
+#
+# shabda's own two, the heteronym rules and the English letter-to-sound rules, take every
+# block from fl_allocator() by name. A conversion reads no others.
+#
+# varna builds the inventories, the phonotactics and the scripts, which the validators and
+# shabda_detect_language read, with alloc(), and has no form that takes an Allocator. So
+# these two run its builders with a scope over the freelist heap open. Three cases are out of
+# their reach, and a table built in one of them lies where alloc() put it: some other code
+# had varna build it before, all 16 scopes the stdlib allows are open, or the process has
+# started a thread, after which alloc_push refuses and the default heap serves. A program
+# that calls alloc_reset() after starting a thread must therefore make its engines before
+# the thread: shabda_g2p_new builds the tables of its language, and the scripts.
+# ================================================================
+# f(), with what it allocates kept for the process.
+fn _shabda_kept0(f): i64 {
+    var scope = alloc_push(fl_allocator());
+    var r = fncall0(f);
+    if (scope == 0) { alloc_pop(); }
+    return r;
+}
+
+# f(x), with what it allocates kept for the process.
+fn _shabda_kept1(f, x): i64 {
+    var scope = alloc_push(fl_allocator());
+    var r = fncall1(f, x);
+    if (scope == 0) { alloc_pop(); }
+    return r;
 }

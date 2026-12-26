@@ -1,0 +1,803 @@
+# hostile.tcyr — text and requests made to harm the program that converts them: words that
+# are one long run, bytes that are not UTF-8, SSML nested deep, an Allocator that refuses,
+# speech of hours, arguments of 0. What each of these did through 3.2.0 is in
+# docs/audit/2026-12-25-audit.md, by the number in brackets.
+#
+# Its own process, because the memory checks compare alloc_used() around calls that keep
+# gigabytes when they are wrong, and because the refusals are tried in forked children.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/svara.cyr"
+include "lib/varna.cyr"
+include "lib/shabdakosh.cyr"
+include "lib/thread.cyr"
+include "src/error.cyr"
+include "src/normalize.cyr"
+include "src/syllable.cyr"
+include "src/heteronym.cyr"
+include "src/ssml.cyr"
+include "src/rules.cyr"
+include "src/prosody.cyr"
+include "src/validate.cyr"
+include "src/engine.cyr"
+
+alloc_init();
+
+var EN = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+var ES = shabda_g2p_new(SHABDA_LANG_SPANISH);
+var DE = shabda_g2p_new(SHABDA_LANG_GERMAN);
+var HI = shabda_g2p_new(SHABDA_LANG_HINDI);
+var AR = shabda_g2p_new(SHABDA_LANG_ARABIC);
+var SA = shabda_g2p_new(SHABDA_LANG_SANSKRIT);
+var ARENA = arena_allocator_growable(1048576);
+var VOICE = svara_voice_new_male();
+
+# `unit` written over and over to `bytes` bytes (cut at the last whole one).
+fn _fill(unit, bytes): cstring {
+    var un = strlen(unit);
+    var n = bytes / un;
+    var buf = alloc(n * un + 1);
+    var i = 0;
+    while (i < n) { memcpy(buf + i * un, unit, un); i = i + 1; }
+    store8(buf + n * un, 0);
+    return buf;
+}
+
+# `n` times `open`, then `text`, then `n` times `close`.
+fn _nest(open, n, text, close): cstring {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, _fill(open, strlen(open) * n));
+    str_builder_add_cstr(sb, text);
+    str_builder_add_cstr(sb, _fill(close, strlen(close) * n));
+    return str_cstr(str_builder_build(sb));
+}
+
+# FNV-1a over every event's phoneme, duration bits, stress and tone, and the count.
+fn _ev_hash(events): i64 {
+    var h = 1469598103934665603;
+    var n = vec_len(events);
+    var i = 0;
+    while (i < n) {
+        var ev = vec_get(events, i);
+        h = (h ^ SvPhonemeEvent_phoneme(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_duration(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_stress(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_tone(ev)) * 1099511628211;
+        i = i + 1;
+    }
+    return (h ^ n) * 1099511628211;
+}
+
+# The events of `text` through engine `e`, kept in ARENA until the next conversion there;
+# 0 when it is refused.
+fn _conv(e, text): i64 {
+    var slot[8];
+    reset_via(ARENA);
+    if (shabda_convert_a(ARENA, e, text, &slot) != 0) { return 0; }
+    return load64(&slot);
+}
+
+# The events of an SSML document, 0 when it is refused.
+fn _ssml(doc): i64 {
+    var slot[8];
+    if (shabda_convert_ssml(EN, doc, &slot) != 0) { return 0; }
+    return load64(&slot);
+}
+
+# ================================================================
+# time and memory
+# ================================================================
+var LONG = 65536;
+var SLOW = 0;
+
+# Nanoseconds that engine `e` takes to convert `text`.
+fn _ns(e, text): i64 {
+    var t0 = now_ns();
+    var ev = _conv(e, text);
+    var t = now_ns() - t0;
+    if (ev == 0) { return 0 - 1; }
+    return t;
+}
+
+# 1 when a 64 KB word of `unit` converts in at most 12 times the time of one of `plain`, plus
+# a fifth of a second, on the best of three tries. In every language a plain word that long
+# takes well under a tenth of a second; a rule that reads the word again at each letter takes
+# 40 times that and more.
+fn _in_step(e, unit, plain): i64 {
+    var word = _fill(unit, LONG);
+    var base = _fill(plain, LONG);
+    var try = 0;
+    while (try < 3) {
+        var t = _ns(e, word);
+        if (t < 0) { return 0; }
+        if (t <= 12 * _ns(e, base) + 200000000) { return 1; }
+        try = try + 1;
+    }
+    return 0;
+}
+
+test_group("[1] an English word that is one run of vowels or of consonants");
+assert_eq(_in_step(EN, "y", "ta"), 1, "yyyy...");
+assert_eq(_in_step(EN, "e", "ta"), 1, "eeee...");
+assert_eq(_in_step(EN, "ld", "ta"), 1, "ldld...");
+assert_eq(_in_step(EN, "ly", "ta"), 1, "lyly...");
+assert_eq(_in_step(EN, "é", "ta"), 1, "éééé..., a loan word's letters");
+
+# No rule of today's asks for the vowels to its right at every letter of the run, so no word
+# shows what such a rule would cost. This asks as one would.
+var rr_chars = _shabda_word_chars(_fill("e", LONG));
+var rr_runs = _shabda_en_runs_a(default_alloc(), rr_chars);
+var rr_fits = 0;
+var rr_i = 0;
+var rr_t = now_ns();
+while (rr_i < LONG) { rr_fits = rr_fits + _shabda_en_right_ok(rr_chars, rr_runs, rr_i, "#"); rr_i = rr_i + 1; }
+rr_t = now_ns() - rr_t;
+assert_eq(rr_fits, LONG, "each of 65,536 vowels has a vowel run from it on");
+assert_lt(rr_t, 1000000000, "found in less than a second");
+
+test_group("[2] an English word of schwa, r and a vowel");
+assert_eq(_in_step(EN, "ar", "ta"), 1, "arar...");
+assert_eq(_in_step(EN, "ora", "ta"), 1, "oraora...");
+
+test_group("[1] [2] and the parts rewritten for them decide as they did");
+fn _en_ipa(word): cstring { return shbdk_phonemes_to_ipa(shabda_english_rules(word)); }
+assert_streq(_en_ipa("ability"), "əbɪlətiː", "no consonant between two vowels");
+assert_streq(_en_ipa("academic"), "ækədɛmɪk", "consonants and a vowel to the right; -ic takes the stress before it");
+assert_streq(_en_ipa("balloon"), "bəlun", "-oon takes the stress");
+assert_streq(_en_ipa("chemical"), "t͡ʃɛməkəl", "-ical: the stress two before it");
+assert_streq(_en_ipa("graphy"), "ɡɹæfiː", "-graphy does it too, but in a word of two syllables the first has it");
+assert_streq(_en_ipa("about"), "əbaʊt", "a- does not take it");
+assert_streq(_en_ipa("abandon"), "əbændən", "no such ending: the last but one");
+assert_streq(_en_ipa("accessory"), "əksɛsɜiː", "schwa, r and a vowel: the r is the vowel's colour");
+assert_streq(_en_ipa("abacus"), "æbəkəs", "schwa and another consonant");
+assert_streq(_en_ipa("abnormality"), "æbnəɹmælətiː", "schwa, r and a consonant");
+
+test_group("[3] a German word of many e or i");
+assert_eq(_in_step(DE, "eg", "la"), 1, "egeg...");
+assert_eq(_in_step(DE, "ig", "la"), 1, "igig...");
+assert_eq(_in_step(DE, "le", "la"), 1, "lele...");
+assert_eq(_in_step(DE, "e.g.", "la"), 1, "e.g.e.g....");
+
+test_group("the other languages, and text of other kinds");
+assert_eq(_in_step(ES, "rr", "la"), 1, "Spanish rrrr...");
+assert_eq(_in_step(HI, "क", "ma"), 1, "Hindi ककक...");
+assert_eq(_in_step(SA, "क्", "ma"), 1, "Sanskrit क्क्क्...");
+assert_eq(_in_step(AR, "كّ", "ma"), 1, "Arabic كّكّكّ...");
+assert_eq(_in_step(EN, "7", "ta"), 1, "7777...");
+assert_eq(_in_step(EN, "e.g. ", "ta "), 1, "e.g. e.g. ...");
+assert_eq(_in_step(EN, "-", "ta"), 1, "----...");
+assert_eq(_in_step(EN, "\xE0\xA4", "ta"), 1, "cut characters");
+
+test_group("[4] the consonants between two vowels, without a language");
+# 32,768 of them: a tenth of a second at most, where each start of the cluster read the rest.
+var cluster = vec_new();
+vec_push(cluster, SVARA_PH_VOWEL_ASH);
+var ci = 0;
+while (ci < 32768) { vec_push(cluster, SVARA_PH_PLOSIVE_T); ci = ci + 1; }
+vec_push(cluster, SVARA_PH_VOWEL_ASH);
+var ct = now_ns();
+var csyl = shabda_syllabify(cluster);
+ct = now_ns() - ct;
+assert_eq(vec_len(csyl), 2, "two syllables");
+assert_eq(vec_len(shabda_syllable_onset(vec_get(csyl, 1))), 1, "at.ta: one consonant opens the second");
+assert_lt(ct, 2000000000, "in less than two seconds");
+fn _second_onset(c0, c1, c2): i64 {                       # c0 -1: only the other two
+    var v = vec_new();
+    vec_push(v, SVARA_PH_VOWEL_ASH);
+    if (c0 >= 0) { vec_push(v, c0); }
+    vec_push(v, c1);
+    vec_push(v, c2);
+    vec_push(v, SVARA_PH_VOWEL_ASH);
+    return vec_len(shabda_syllable_onset(vec_get(shabda_syllabify(v), 1)));
+}
+assert_eq(_second_onset(0 - 1, SVARA_PH_PLOSIVE_T, SVARA_PH_LATERAL_L), 1, "t.l: English has no such onset");
+assert_eq(_second_onset(0 - 1, SVARA_PH_FRIC_UVULAR_CH, SVARA_PH_LATERAL_L), 2,
+  ".χl: χ is not English's, so by sonority");
+assert_eq(_second_onset(SVARA_PH_FRIC_UVULAR_CH, SVARA_PH_PLOSIVE_T, SVARA_PH_LATERAL_L), 1,
+  "χt.l: those after it are English's again");
+var ons = vec_new();
+vec_push(ons, SVARA_PH_FRIC_UVULAR_CH);
+vec_push(ons, SVARA_PH_LATERAL_L);
+assert_eq(_shabda_is_legal_onset(ons), 1, "χl by itself: by sonority");
+
+fn _nines(tail): cstring {                               # "nine " twenty times, and `tail`
+    var sb = str_builder_new();
+    var i = 0;
+    while (i < 20) { str_builder_add_cstr(sb, "nine "); i = i + 1; }
+    str_builder_add_cstr(sb, tail);
+    return str_cstr(str_builder_build(sb));
+}
+
+test_group("[10] what a syllable and a word keep");
+# 'a' over and over is one syllable a letter. The arena is one chunk large enough, so what is
+# used of it is all a conversion takes: 896 bytes a letter in 3.2.0, 279 now. "tan " has a
+# phoneme in each of a syllable's three lists: 510 bytes for one of text in 3.2.0, 162 now, and
+# 272 if a list took room for 16 as soon as it holds one.
+fn _takes(unit, bytes): i64 {                            # of an arena, for one byte of text
+    var ar = arena_allocator(134217728);
+    var slot[8];
+    if (shabda_convert_a(ar, EN, _fill(unit, bytes), &slot) != 0) { return 0 - 1; }
+    return arena_used(allocator_state(ar)) / bytes;
+}
+var k_a = _takes("a", 65536);
+assert_gt(k_a, 0, "an English word of 65,536 vowels");
+assert_lt(k_a, 300, "takes under 300 bytes a letter");
+var k_tan = _takes("tan ", 65536);
+assert_gt(k_tan, 0, "16,384 words of three letters");
+assert_lt(k_tan, 200, "take under 200 bytes for one of text");
+# The end of each word was found in a list of all its characters, and each number was read
+# through a block of its own. Both read as they did.
+assert_streq(shabda_normalize("FBI."), "f-b-i .pause", "an acronym, and the full stop after it");
+assert_streq(shabda_normalize("FBI"), "f-b-i", "an acronym");
+assert_streq(shabda_normalize("12.5"), "twelve point five", "a decimal of two digits before the point");
+assert_streq(shabda_normalize("99999999999999999999.5"), _nines("point five"), "and of too many for a number");
+assert_streq(shabda_normalize("$99999999999999999999.50"), _nines("point five zero"), "a sum too large for one");
+
+# ================================================================
+# bytes that are not UTF-8
+# ================================================================
+test_group("[7] each bad sequence is one U+FFFD, and what follows it stays");
+assert_streq(shabda_normalize("yes\xE2. No"), "yes .pause no", "a cut character before a full stop");
+assert_streq(shabda_normalize("yes\xE2 no"), "yes no", "and before a space");
+assert_streq(shabda_normalize("pay\xC0\x80ment due 5"), "payment due five", "an overlong NUL ends no text");
+assert_streq(shabda_normalize("pay\xE0\x80\x80ment"), "payment", "nor does a longer one");
+assert_streq(shabda_expand_numbers("pay\xF0\x80\x80\x80 5"), "pay\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD five",
+  "nor the longest");
+assert_streq(shabda_strip_diacritics("caf\xC3\xA9\xC0\x80s"), "cafe\xEF\xBF\xBD\xEF\xBF\xBDs",
+  "nor in strip_diacritics");
+assert_streq(shabda_expand_numbers("\xC0\xB1\xC0\xB2-\xC0\xB4"),
+  "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD-\xEF\xBF\xBD\xEF\xBF\xBD", "an overlong digit is no digit");
+assert_streq(shabda_normalize("a\xED\xA0\x80b"), "ab", "a surrogate");
+assert_streq(shabda_normalize("a\xF4\x90\x80\x80b"), "ab", "past U+10FFFF");
+assert_streq(shabda_normalize("a\xF7\xBF\xBF\xBFb"), "ab", "past what UTF-8 can hold");
+assert_streq(shabda_normalize("\xBF\xBFa"), "a", "continuation bytes with no lead");
+assert_streq(shabda_normalize("न\xE0\xA4"), "न", "a character cut by the end of the text");
+assert_eq(shabda_is_foreign_word("caf\xC3"), 0, "half an é is no é");
+assert_eq(shabda_ws_len_at("\xE0\x80\xA0", 0, 3), 0, "an overlong space is no white space");
+assert_eq(shabda_ws_len_at("\xE0\x82\xA0", 0, 3), 0, "nor is an overlong no-break space");
+assert_eq(shabda_ws_len_at("\xC2\xA0", 0, 2), 2, "the right one is, in two bytes");
+assert_eq(shabda_ws_len_at("\xE3\x80\x80", 0, 2), 0, "and not when the text ends inside it");
+
+# Every bad sequence at the start, in the middle and at the end of a word, through every
+# engine: the events of the word without it. (A bad sequence joins what is around it, as
+# every other character that is no letter does.)
+var BADS = vec_new();
+vec_push(BADS, "\xC0\x80");         vec_push(BADS, "\xC0\xB1");         vec_push(BADS, "\xE0\x80\x80");
+vec_push(BADS, "\xE0\x9F\xBF");     vec_push(BADS, "\xED\xA0\x80");     vec_push(BADS, "\xED\xBF\xBF");
+vec_push(BADS, "\xF0\x80\x80\x80"); vec_push(BADS, "\xF4\x90\x80\x80"); vec_push(BADS, "\xF7\xBF\xBF\xBF");
+vec_push(BADS, "\xF8\x88\x80\x80"); vec_push(BADS, "\xFE");             vec_push(BADS, "\xFF");
+vec_push(BADS, "\x80");             vec_push(BADS, "\xC3");             vec_push(BADS, "\xE2\x82");
+vec_push(BADS, "\xF0\x9F\x98");
+var bad_n = 0;
+fn _three(x, y, z): cstring {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, x);
+    str_builder_add_cstr(sb, y);
+    str_builder_add_cstr(sb, z);
+    return str_cstr(str_builder_build(sb));
+}
+fn _bad_at_edges(e, head, tail): i64 {
+    var want = _ev_hash(_conv(e, _three(head, tail, " so.")));
+    var k = 0;
+    while (k < vec_len(BADS)) {
+        var b = vec_get(BADS, k);
+        if (_ev_hash(_conv(e, _three(b, head, _three(tail, " so.", "")))) != want) { bad_n = bad_n + 1; }
+        if (_ev_hash(_conv(e, _three(head, b, _three(tail, " so.", "")))) != want) { bad_n = bad_n + 1; }
+        if (_ev_hash(_conv(e, _three(head, tail, _three(b, " so.", "")))) != want) { bad_n = bad_n + 1; }
+        k = k + 1;
+    }
+    return bad_n;
+}
+assert_eq(_bad_at_edges(EN, "wat", "er"), 0, "English");
+assert_eq(_bad_at_edges(ES, "ma", "ñana"), 0, "Spanish");
+assert_eq(_bad_at_edges(DE, "sch", "ön"), 0, "German");
+assert_eq(_bad_at_edges(HI, "नम", "स्ते"), 0, "Hindi");
+assert_eq(_bad_at_edges(AR, "كت", "اب"), 0, "Arabic");
+assert_eq(_bad_at_edges(SA, "यो", "ग"), 0, "Sanskrit");
+
+# ================================================================
+# SSML
+# ================================================================
+test_group("[14] nested elements keep one copy of the text inside them");
+var TEXT_100K = _fill("word ", 100000);
+fn _parse_keeps(doc): i64 {
+    var u = alloc_used();
+    var nodes = shabda_ssml_parse(doc);
+    if (nodes == 0) { return 0 - 1; }
+    return alloc_used() - u;
+}
+var flat = _parse_keeps(TEXT_100K);
+assert_gt(flat, 99999, "the text by itself");
+assert_lt(_parse_keeps(_nest("<phoneme>", 255, TEXT_100K, "</phoneme>")), 3 * flat, "255 <phoneme> around it");
+assert_lt(_parse_keeps(_nest("<phoneme>a ", 255, TEXT_100K, "</phoneme>")), 3 * flat, "each with a word of its own");
+assert_lt(_parse_keeps(_nest("<x>", 255, _fill("a<!>", 100000), "</x>")),
+  _parse_keeps(_fill("a<!>", 100000)) + 100000, "255 unknown elements around 25,000 texts");
+
+test_group("a <phoneme> in a <phoneme> says what it did");
+fn _only_text(doc): cstring {
+    var nodes = shabda_ssml_parse(doc);
+    if (nodes == 0) { return "refused"; }
+    if (vec_len(nodes) != 1) { return "not one node"; }
+    return str_cstr(shabda_ssml_node_text(vec_get(nodes, 0)));
+}
+assert_streq(_only_text("<phoneme>a<phoneme>b<x>c</x>d</phoneme>e</phoneme>"), "a b c d e", "joined by single spaces");
+assert_streq(_only_text("<phoneme>a<phoneme></phoneme>b</phoneme>"), "a  b", "an empty one is an empty text");
+assert_streq(_only_text("<phoneme>a<phoneme><break/></phoneme>b</phoneme>"), "a  b", "so is one with no text");
+assert_streq(_only_text("<phoneme>a<emphasis><phoneme>b</phoneme></emphasis>c</phoneme>"), "a c",
+  "an element inside is left out, as before");
+assert_eq(_ev_hash(_ssml("<phoneme></phoneme>hi")), _ev_hash(_ssml("hi")), "an empty text is not spoken");
+assert_eq(vec_len(shabda_ssml_parse("a<![CDATA[ ]]>b")), 2, "a CDATA section of white space is no text");
+
+test_group("[13] nested <emphasis level=\"strong\"> lengthens a vowel once");
+fn _first_vowel_ms(doc): i64 {
+    var ev = _ssml(doc);
+    if (ev == 0) { return 0 - 1; }
+    var i = 0;
+    while (i < vec_len(ev)) {
+        var e = vec_get(ev, i);
+        if (_shabda_prosody_is_vowel_like(SvPhonemeEvent_phoneme(e)) == 1) {
+            return f64_to(f64_mul(SvPhonemeEvent_duration(e), f64_from(1000)));
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+var st_open = "<emphasis level=\"strong\">";
+var st_one = _first_vowel_ms(_nest(st_open, 1, "bat", "</emphasis>"));
+assert_eq(_first_vowel_ms("bat") * 13 / 10, st_one, "one: 1.3 times");
+assert_eq(_first_vowel_ms(_nest(st_open, 30, "bat", "</emphasis>")), st_one, "30: the same");
+assert_eq(_first_vowel_ms(_nest(st_open, 255, "bat", "</emphasis>")), st_one, "255: the same");
+
+# The levels of a nest are kept while its text is converted, and mark it once. The outermost
+# has the last word on the stress; this is what 3.2.0 gave, strong inside strong apart.
+# Every phoneme's length in ms, ' before those with primary stress.
+fn _marks_in(outer, inner): cstring {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, outer);
+    str_builder_add_cstr(sb, inner);
+    str_builder_add_cstr(sb, "about");
+    if (load8(inner) != 0) { str_builder_add_cstr(sb, "</emphasis>"); }
+    if (load8(outer) != 0) { str_builder_add_cstr(sb, "</emphasis>"); }
+    var ev = _ssml(str_cstr(str_builder_build(sb)));
+    var out = str_builder_new();
+    var i = 0;
+    while (i < vec_len(ev)) {
+        var e = vec_get(ev, i);
+        if (SvPhonemeEvent_stress(e) == SVARA_STRESS_PRIMARY) { str_builder_add_cstr(out, "'"); }
+        str_builder_add_int(out, f64_to(f64_mul(SvPhonemeEvent_duration(e), f64_from(1000))));
+        str_builder_add_cstr(out, " ");
+        i = i + 1;
+    }
+    return str_cstr(str_builder_build(out));
+}
+var lv_no = "<emphasis level=\"none\">";
+var lv_re = "<emphasis level=\"reduced\">";
+var lv_mo = "<emphasis>";
+assert_streq(_marks_in("", ""), "120 80 '180 80 ", "about, with its stress on the second vowel");
+assert_streq(_marks_in(lv_no, ""), "120 80 '180 80 ", "none: as it is");
+assert_streq(_marks_in(lv_re, ""), "120 80 180 80 ", "reduced: no stress");
+assert_streq(_marks_in(lv_mo, ""), "'120 80 '180 80 ", "moderate: stress on each vowel, no length");
+assert_streq(_marks_in(st_open, ""), "'156 80 '234 80 ", "strong: stress on each vowel, and longer");
+assert_streq(_marks_in(lv_re, lv_mo), "120 80 180 80 ", "moderate inside reduced: reduced");
+assert_streq(_marks_in(lv_mo, lv_re), "'120 80 '180 80 ", "reduced inside moderate: moderate");
+assert_streq(_marks_in(lv_re, st_open), "156 80 234 80 ", "strong inside reduced: longer, no stress");
+assert_streq(_marks_in(st_open, lv_re), "'156 80 '234 80 ", "reduced inside strong: strong");
+assert_streq(_marks_in(lv_no, lv_re), "120 80 180 80 ", "reduced inside none: reduced");
+assert_streq(_marks_in(lv_mo, lv_no), "'120 80 '180 80 ", "none inside moderate: moderate");
+# No conversion puts stress on a consonant, so this one is made by hand.
+fn _t_stress_in(inside): i64 {
+    var ev = svara_phoneme_event_new(SVARA_PH_PLOSIVE_T, f64_from(1), SVARA_STRESS_PRIMARY);
+    _shabda_engine_emphasize(ev, SHABDA_EMPH_MODERATE, inside);
+    return SvPhonemeEvent_stress(ev);
+}
+assert_eq(_t_stress_in(0), SVARA_STRESS_PRIMARY, "moderate leaves a consonant as it is");
+assert_eq(_t_stress_in(SHABDA_IN_REDUCED), SVARA_STRESS_UNSTRESSED, "reduced takes its stress too");
+
+# [14] too: each of them walked every event of the text again.
+fn _nest_in_step(open, close): i64 {
+    var one = _nest(open, 1, _fill("word ", 200000), close);
+    var many = _nest(open, 255, _fill("word ", 200000), close);
+    var try = 0;
+    while (try < 3) {
+        var t0 = now_ns();
+        if (_ssml(one) == 0) { return 0; }
+        var t1 = now_ns();
+        if (_ssml(many) == 0) { return 0; }
+        if (now_ns() - t1 <= 3 * (t1 - t0)) { return 1; }
+        try = try + 1;
+    }
+    return 0;
+}
+assert_eq(_nest_in_step(st_open, "</emphasis>"), 1, "255 around 200,000 bytes take at most 3 times what one takes");
+
+test_group("[12] a break of no length is no event, and does not refuse the text");
+var plain_ab = _ev_hash(_ssml("one <break/> two"));
+assert_neq(plain_ab, _ev_hash(_ssml("one <break strength=\"none\"/> two")), "a break is an event");
+var none_ab = _ev_hash(_ssml("one <break strength=\"none\"/> two"));
+assert_eq(_ev_hash(_ssml("one <break time=\"0ms\"/> two")), none_ab, "0ms");
+assert_eq(_ev_hash(_ssml("one <break time=\"0.0001s\"/> two")), none_ab, "less than a millisecond");
+assert_eq(_ev_hash(_ssml("one <break time=\"-1s\"/> two")), none_ab, "a negative time");
+fn _silences(ev): i64 {
+    var n = 0;
+    var i = 0;
+    while (i < vec_len(ev)) {
+        if (SvPhonemeEvent_phoneme(vec_get(ev, i)) == SVARA_PH_SILENCE) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+assert_eq(_silences(_ssml("one <break strength=\"none\"/> two")), 0, "none of them leaves a silence");
+
+test_group("[17] a tree deeper than the parser makes, cloned and compared");
+# Each level of a clone, and of a comparison, was a call; the stack holds about 60,000.
+var deep = shabda_ssml_text(str_from("x"));
+var di = 0;
+while (di < 200000) {
+    var kids = vec_new();
+    vec_push(kids, deep);
+    deep = shabda_ssml_emphasis(SHABDA_EMPH_MODERATE, kids);
+    di = di + 1;
+}
+var deep2 = shabda_ssml_node_clone(deep);
+assert_eq(shabda_ssml_node_eq(deep, deep2), 1, "200,000 levels: the clone is equal");
+var bottom = deep2;
+while (shabda_ssml_node_tag(bottom) != SHABDA_SSML_TEXT) { bottom = vec_get(shabda_ssml_node_children(bottom), 0); }
+store64(bottom + SHABDA_SSML_OFF_TEXT, str_from("y"));
+assert_eq(shabda_ssml_node_eq(deep, deep2), 0, "and no longer when its text changes");
+assert_eq(str_eq_cstr(shabda_ssml_node_text(bottom), "y"), 1, "the clone's text is its own");
+
+# How many blocks of up to 2,048 bytes the freelist heap has free.
+fn _fl_free_blocks(): i64 {
+    var n = 0;
+    var size = 16;
+    while (size <= 2048) { n = n + fl_class_free_count(size); size = size * 2; }
+    return n;
+}
+var eq_node = shabda_ssml_emphasis(SHABDA_EMPH_STRONG, shabda_ssml_parse("<p>a <emphasis>b</emphasis></p>"));
+var eq_u = alloc_used();
+var eq_free = _fl_free_blocks();
+assert_gt(eq_free, 1, "the freelist heap has the blocks of the comparisons before");
+var eq_same = 0;
+while (eq_same < 100 && shabda_ssml_node_eq(eq_node, eq_node) == 1) { eq_same = eq_same + 1; }
+assert_eq(eq_same, 100, "a tree equals itself");
+assert_eq(alloc_used() - eq_u, 0, "and 100 comparisons keep nothing on the default heap");
+assert_eq(_fl_free_blocks(), eq_free, "nor on the freelist heap");
+var eq_copy = shabda_ssml_node_clone(eq_node);
+assert_eq(_fl_free_blocks(), eq_free, "where a clone keeps nothing either");
+assert_eq(shabda_ssml_node_eq(eq_node, eq_copy), 1, "the clone is equal");
+fn _same_doc(a, b): i64 {
+    return shabda_ssml_node_eq(shabda_ssml_emphasis(SHABDA_EMPH_STRONG, shabda_ssml_parse(a)),
+      shabda_ssml_emphasis(SHABDA_EMPH_STRONG, shabda_ssml_parse(b)));
+}
+var eq_doc = "one<break/><emphasis>two</emphasis><prosody rate=\"slow\">three</prosody>four";
+assert_eq(_same_doc(eq_doc, eq_doc), 1, "a document read twice");
+assert_eq(_same_doc(eq_doc, "ONE<break/><emphasis>two</emphasis><prosody rate=\"slow\">three</prosody>four"), 0,
+  "another first child, and the same after it");
+assert_eq(_same_doc(eq_doc, "one<break/><emphasis>two</emphasis><prosody rate=\"slow\">THREE</prosody>four"), 0,
+  "another text inside one child");
+assert_eq(_same_doc(eq_doc, "one<break/><emphasis>TWO</emphasis><prosody rate=\"slow\">three</prosody>four"), 0,
+  "or inside another");
+assert_eq(_same_doc("one<break/>two", "one<break/>"), 0, "a child fewer");
+assert_eq(_same_doc("one<break/>", "one<break/>two"), 0, "a child more");
+assert_eq(_same_doc("one", "<break/>"), 0, "a text and a break");
+assert_eq(_same_doc("<emphasis level=\"none\"/>", "<prosody/>"), 0, "an emphasis and a prosody");
+assert_eq(_same_doc("<prosody rate=\"slow\">a</prosody>", "<prosody rate=\"fast\">a</prosody>"), 0, "two rates");
+assert_eq(_same_doc("<prosody rate=\"50%\">a</prosody>", "<prosody rate=\"80%\">a</prosody>"), 0, "two percentages");
+
+# ================================================================
+# speech
+# ================================================================
+test_group("[11] speech longer than one vec of samples is refused before it is made");
+# 8,192 digits are some 850 seconds; at 192 kHz they pass SV_MAX_SAMPLES (268,435,456).
+fn _speak_with(text, rate, opts, slot): i64 { return shabda_speak_with(EN, text, VOICE, f64_from(rate), opts, slot); }
+var sp_slot[8];
+store64(&sp_slot, 7);
+var sp_u = alloc_used();
+assert_eq(_speak_with(_fill("7", 16384), 192000, 0, &sp_slot), shabda_err_rule_error(), "16,384 digits: rule error");
+assert_eq(load64(&sp_slot), 7, "the out-param is left alone");
+assert_lt(alloc_used() - sp_u, 268435456, "under 256 MB kept (6.7 GB when they were rendered first)");
+var o_def = shabda_convert_options_new();
+var one = f64_from(1);
+var o_long = shabda_convert_options_with_timing(o_def, shabda_timing_new(one, one, f64_from(160000)));
+sp_u = alloc_used();
+assert_eq(_speak_with("a b c d e f g h", 44100, o_long, &sp_slot), shabda_err_rule_error(), "pauses of 6,400 seconds");
+assert_lt(alloc_used() - sp_u, 1048576, "refused at once");
+
+test_group("the count of samples is svara's");
+fn _counts_as_rendered(text, rate, opts): i64 {
+    var ev[8];
+    if (shabda_convert_with(EN, text, opts, &ev) != 0) { return 0; }
+    var seq = svara_sequence_new();
+    var i = 0;
+    while (i < vec_len(load64(&ev))) { svara_sequence_push(seq, vec_get(load64(&ev), i)); i = i + 1; }
+    var samples = svara_sequence_render(seq, VOICE, f64_from(rate));
+    if (svara_is_err(samples) == 1) { return 0; }
+    return _shabda_engine_sample_count(seq, f64_from(rate)) == vec_len(samples);
+}
+assert_eq(_counts_as_rendered("Strengths, and a year.", 16000, 0), 1, "a sentence at 16 kHz");
+assert_eq(_counts_as_rendered("I read 1,024 reports?", 44100, 0), 1, "and at 44.1 kHz");
+var o_fast = shabda_convert_options_with_speaking_rate(o_def, f64_from(300));
+assert_eq(_counts_as_rendered("ah, ah", 22050, o_fast), 1, "fast");
+fn _count_of(first, second): i64 {
+    var seq = svara_sequence_new();
+    svara_sequence_push(seq, svara_phoneme_event_new(SVARA_PH_VOWEL_ASH, first, SVARA_STRESS_UNSTRESSED));
+    svara_sequence_push(seq, svara_phoneme_event_new(SVARA_PH_VOWEL_ASH, second, SVARA_STRESS_UNSTRESSED));
+    return _shabda_engine_sample_count(seq, f64_from(16000));
+}
+var not_num = f64_div(0, 0);
+assert_eq(f64_eq(not_num, not_num), 0, "0/0 is not a number");
+assert_gt(_count_of(one, one), 16000, "two vowels of a second");
+assert_eq(_count_of(f64_from(0 - 1), one), 0 - 1, "no count when a length is negative,");
+assert_eq(_count_of(one, f64_from(0 - 1)), 0 - 1, "in the second one too,");
+assert_eq(_count_of(not_num, one), 0 - 1, "or not a number,");
+assert_eq(_count_of(one, f64_div(one, 0)), 0 - 1, "or infinite");
+
+test_group("[12] a pause scale of 0 speaks the text without its pauses");
+var o_nopause = shabda_convert_options_with_timing(o_def, shabda_timing_new(one, one, 0));
+assert_eq(_speak_with("one, two. three", 16000, o_nopause, &sp_slot), 0, "ok");
+var with_pauses[8];
+assert_eq(_speak_with("one, two. three", 16000, 0, &with_pauses), 0, "with them, ok too");
+assert_lt(vec_len(load64(&sp_slot)), vec_len(load64(&with_pauses)), "and longer");
+assert_eq(_speak_with("one", 16000, shabda_convert_options_with_timing(o_def, shabda_timing_new(0, 0, 0)), &sp_slot),
+  shabda_err_rule_error(), "with every scale 0 no sample is left: an error");
+assert_eq(_speak_with("नमस्ते", 16000, 0, &sp_slot), 0, "a text the engine finds no word in is none");
+assert_eq(vec_len(load64(&sp_slot)), 0, "it has no samples");
+var o_minus = shabda_convert_options_with_timing(o_def, shabda_timing_new(f64_from(0 - 1), one, one));
+assert_eq(_speak_with("one", 16000, o_minus, &sp_slot), shabda_err_rule_error(), "a negative duration is refused");
+
+# ================================================================
+# arguments of 0
+# ================================================================
+test_group("[16] an argument of 0 is an error, the defaults or an empty text, never a fault");
+var z = 0;                                               # through a variable, as a caller has it
+var zs[8];
+var inv = shabda_err_invalid_input();
+assert_eq(shabda_convert(z, "a", &zs), inv, "convert: engine");
+assert_eq(shabda_convert(EN, z, &zs), inv, "convert: text");
+assert_eq(shabda_convert(EN, "a", z), inv, "convert: out");
+assert_eq(shabda_convert_a(z, EN, "a", &zs), inv, "convert_a: Allocator");
+assert_eq(shabda_convert_with_a(z, EN, "a", o_def, &zs), inv, "convert_with_a: Allocator");
+assert_eq(shabda_convert_ssml(z, "a", &zs), inv, "convert_ssml: engine");
+assert_eq(shabda_convert_ssml(z, "<break/>", &zs), inv, "convert_ssml: engine, and no text that would ask for it");
+assert_eq(shabda_convert_ssml(EN, z, &zs), inv, "convert_ssml: text");
+assert_eq(shabda_convert_ssml(EN, "a", z), inv, "convert_ssml: out");
+fn _no_cb(word, events): i64 { return 0; }
+assert_eq(shabda_convert_streaming(z, "a", &_no_cb), inv, "convert_streaming: engine");
+assert_eq(shabda_convert_streaming(EN, z, &_no_cb), inv, "convert_streaming: text");
+assert_eq(shabda_convert_streaming(EN, "a", z), inv, "convert_streaming: callback");
+assert_eq(shabda_speak(z, "a", VOICE, one, &zs), inv, "speak: engine");
+assert_eq(shabda_speak(EN, z, VOICE, one, &zs), inv, "speak: text");
+assert_eq(shabda_speak(EN, "a", z, one, &zs), inv, "speak: voice");
+assert_eq(shabda_speak(EN, "a", VOICE, one, z), inv, "speak: out");
+assert_eq(shabda_convert_with(EN, "Hello, world!", z, &zs), 0, "convert_with: options 0 are the defaults");
+var zh = _ev_hash(load64(&zs));
+assert_eq(shabda_convert_with(EN, "Hello, world!", o_def, &zs), 0, "as the defaults");
+assert_eq(_ev_hash(load64(&zs)), zh, "the same events");
+var zo = shabda_convert_options_with_emphasis(z, 1);
+assert_eq(shabda_convert_options_emphasis(zo), 1, "a builder starts from the defaults");
+assert_eq(shabda_convert_options_has_rate(shabda_convert_options_with_timing(z, z)), 0, "so does with_timing");
+assert_eq(shabda_convert_options_has_rate(shabda_convert_options_with_speaking_rate(z, one)), 1,
+  "and with_speaking_rate");
+assert_eq(shabda_convert_options_emphasis(z) | shabda_convert_options_has_rate(z)
+  | shabda_convert_options_rate_wpm(z) | shabda_convert_options_timing(z), 0, "the accessors give the defaults");
+assert_streq(shabda_normalize(z), "", "normalize");
+assert_streq(shabda_normalize_with_emphasis(z), "", "normalize_with_emphasis");
+assert_streq(shabda_expand_numbers(z), "", "expand_numbers");
+assert_streq(shabda_expand_abbreviations(z), "", "expand_abbreviations");
+assert_streq(shabda_expand_acronyms(z), "", "expand_acronyms");
+assert_streq(shabda_strip_diacritics(z), "", "strip_diacritics");
+assert_eq(shabda_is_foreign_word(z), 0, "is_foreign_word");
+assert_eq(shabda_is_content_word(z), 1, "is_content_word");
+assert_eq(shabda_detect_intonation(z), SHABDA_STYPE_STATEMENT, "detect_intonation");
+assert_eq(shabda_sentence_type(z), SHABDA_STYPE_STATEMENT, "sentence_type");
+assert_eq(shabda_detect_language(z), 0 - 1, "detect_language");
+assert_eq(shabda_ssml_parse(z), 0, "ssml_parse");
+assert_eq(shabda_heteronym_lookup(z), 0, "heteronym_lookup");
+assert_eq(vec_len(shabda_english_rules(z)) + vec_len(shabda_spanish_rules(z)) + vec_len(shabda_german_rules(z))
+  + vec_len(shabda_hindi_rules(z)) + vec_len(shabda_arabic_rules(z)) + vec_len(shabda_sanskrit_rules(z)), 0,
+  "the rules");
+assert_eq(vec_len(shabda_syllabify(z)) + vec_len(shabda_syllabify_for(z, SHABDA_LANG_GERMAN)), 0, "syllabify");
+assert_eq(vec_len(shabda_assign_stress(z, 1)) + vec_len(shabda_assign_stress_syllabic(z, 1))
+  + vec_len(shabda_assign_stress_english(z, z, 1)) + vec_len(shabda_assign_stress_dictionary(z, z, 1)), 0,
+  "assign_stress");
+var z_nap = shabda_syllabify_for(shabda_english_rules("napkin"), SHABDA_LANG_ENGLISH);
+assert_eq(vec_len(z_nap), 2, "nap.kin");
+assert_eq(_ev_hash(shabda_assign_stress_english(z, z_nap, 1)), _ev_hash(shabda_assign_stress_english("", z_nap, 1)),
+  "assign_stress_english: a word of 0 is one with no letters to go by");
+var one_t = vec_new();
+vec_push(one_t, SVARA_PH_PLOSIVE_T);
+assert_eq(vec_len(shabda_validate_phonemes(one_t, z)), 1,
+  "an inventory of 0 lacks every phoneme");
+assert_eq(vec_len(shabda_validate_phonotactics(z, SHABDA_LANG_ENGLISH))
+  + vec_len(shabda_validate_phonemes(z, shabda_inventory_for(SHABDA_LANG_ENGLISH))), 0, "the validators");
+assert_eq(shabda_apply_emphasis(z) + shabda_apply_rate(z, one) + shabda_apply_timing(z, shabda_timing_default()), 0,
+  "apply_*: no events");
+var z_ev = _conv(EN, "banana");
+var z_evh = _ev_hash(z_ev);
+assert_eq(shabda_apply_timing(z_ev, z), 0, "apply_timing: no profile");
+assert_eq(_ev_hash(z_ev), z_evh, "and the events are as they were");
+var z_rule = shabda_heteronym_lookup("read");
+assert_eq(shabda_select_variant(z_rule, z), 1, "select_variant: no words before it");
+assert_eq(vec_len(shabda_select_phonemes(z_rule, z, z)), 0, "select_phonemes: no pronunciations");
+assert_eq(shabda_select_variant(shabda_heteronym_lookup("hello"), z), 0, "a word with no rule: its first variant");
+assert_eq(shabda_language_from_str(z), SHABDA_LANG_ENGLISH, "language_from_str: as an unknown name");
+var z_syl = shabda_syllable_new(z, SVARA_PH_VOWEL_A, z);
+assert_eq(shabda_syllable_is_heavy(z_syl), 0, "a syllable of a vowel alone is light");
+assert_eq(vec_len(shabda_syllable_phonemes(z_syl)), 1, "and has one phoneme");
+var z_none = shabda_heteronym_rule_new(z, 0, 1, z);
+assert_eq(shabda_heteronym_rule_eq(z_none, shabda_heteronym_rule_new("", 0, 1, vec_new())), 1,
+  "a rule of no word and no triggers");
+assert_eq(shabda_heteronym_rule_eq(z_rule, z) + shabda_heteronym_rule_clone(z), 0,
+  "no rule: equal to no other, no clone");
+assert_eq(shabda_heteronym_rule_eq(z, z_rule), 0, "nor when it comes first");
+var z_em = shabda_ssml_emphasis(SHABDA_EMPH_STRONG, z);
+assert_eq(shabda_ssml_node_eq(z_em, shabda_ssml_node_clone(z_em)), 1, "an element with no children");
+assert_eq(shabda_ssml_node_eq(shabda_ssml_text(z), shabda_ssml_text(str_from(""))), 1, "a text of 0 is empty");
+assert_eq(shabda_ssml_node_eq(z_em, z) + shabda_ssml_node_clone(z), 0, "no node: equal to no other, no clone");
+assert_eq(shabda_ssml_node_eq(z, z_em), 0, "nor when it comes first");
+
+test_group("[18] every function word is one, in capitals or not");
+fn _content_among(list): i64 {                           # how many of the words are content words
+    var words = _shabda_engine_split_ws(list);
+    var c = 0;
+    var i = 0;
+    while (i < vec_len(words)) { c = c + shabda_is_content_word(vec_get(words, i)); i = i + 1; }
+    return c * 100 + vec_len(words);
+}
+assert_eq(_content_among("a an the is am are was were be been to of in on at by for and"), 18, "18 of them");
+assert_eq(_content_among("OR BUT IF IT HE SHE WE THEY THAT THIS WITH NOT DO DID HAS HAD HAVE"), 17, "and 17");
+assert_eq(_content_among("ab ane th dog"), 404, "and no word that begins like one");
+
+test_group("[18] a question keeps nothing");
+var q_word = _fill("Abc", 3000);
+var q_prev = vec_new();
+vec_push(q_prev, "The");
+vec_push(q_prev, "TO");
+var q_u = alloc_used();
+var q_i = 0;
+var q_sum = 0;
+while (q_i < 1000) {
+    q_sum = q_sum + shabda_is_foreign_word(q_word) + shabda_is_content_word("ThE");
+    q_sum = q_sum + shabda_select_variant(z_rule, q_prev);
+    q_i = q_i + 1;
+}
+assert_eq(q_sum, 0, "no loan word, a function word, 'TO read'");
+assert_eq(alloc_used() - q_u, 0, "3,000 questions keep nothing");
+
+# ================================================================
+# an Allocator that refuses
+# ================================================================
+# An arena that counts its requests and refuses the RF_AT-th, and those after it when
+# RF_ON is 1.
+var RF_N = 0;
+var RF_AT = 0;
+var RF_ON = 0;
+fn _rf_alloc(state, size): i64 {
+    RF_N = RF_N + 1;
+    if (RF_N == RF_AT) { return 0; }
+    if (RF_ON == 1 && RF_AT > 0 && RF_N > RF_AT) { return 0; }
+    return arena_alloc(state, size);
+}
+fn _rf_realloc(state, old, old_size, size): i64 {
+    var p = _rf_alloc(state, size);
+    if (p == 0) { return 0; }
+    var n = old_size;
+    if (size < n) { n = size; }
+    memcpy(p, old, n);
+    return p;
+}
+fn _rf_none(state, x): i64 { return 0; }
+fn _rf_reset(state): i64 { return arena_reset(state); }
+var RF_ARENA = arena_new_growable(1048576);
+var RF = allocator_new(&_rf_alloc, &_rf_realloc, &_rf_none, &_rf_reset, RF_ARENA);
+
+# What is tried: 0 and 1 are conversions through the Allocator, and in a scope over it 2 is
+# SSML, 3 streaming and 4 the functions a conversion does not call. Returns the error.
+fn _rf_cb(word, events): i64 { return 0; }
+var RF_DOC = "<speak>One <emphasis level='strong'>big &amp; <x>AT&#x26;T</x></emphasis><break time='1.5s'/>"
+    + "<break time='2.5ms'/><prosody rate='120%'>word <phoneme>a b<!--c--><![CDATA[ d ]]></phoneme></prosody></speak>";
+# A vowel and 300 consonants: reporting them takes a string longer than a new builder holds.
+var RF_CLUSTER = vec_new();
+vec_push(RF_CLUSTER, SVARA_PH_VOWEL_CUP_V);
+var rf_i = 0;
+while (rf_i < 300) { vec_push(RF_CLUSTER, SVARA_PH_FRIC_TH); rf_i = rf_i + 1; }
+fn _rf_try(what): i64 {
+    var slot[8];
+    var err = 0;
+    if (what == 0) { err = shabda_convert_a(RF, EN, "Dr. Smith read 1,024 NASA reports, $3.50 on 3 May 1999.", &slot); }
+    if (what == 1) {
+        var o = shabda_convert_options_with_emphasis(z, 1);
+        err = shabda_convert_with_a(RF, DE, "Der *kleine* VOGEL, 21. Juni: geöffnet \xC3 schön.", o, &slot);
+    }
+    if (what == 2) {
+        if (alloc_push(RF) != 0) { return 0 - 1; }
+        err = shabda_convert_ssml(EN, RF_DOC, &slot);
+        alloc_pop();
+    }
+    if (what == 3) {
+        if (alloc_push(RF) != 0) { return 0 - 1; }
+        err = shabda_convert_streaming(EN, "Zorple, the F.B.I. saw 7 blue cafés.", &_rf_cb);
+        alloc_pop();
+        return err;
+    }
+    if (what == 4) {
+        if (alloc_push(RF) != 0) { return 0 - 1; }
+        var rv = shabda_validate_phonotactics(RF_CLUSTER, SHABDA_LANG_ENGLISH);
+        rv = shabda_validate_phonemes(RF_CLUSTER, shabda_inventory_for(SHABDA_LANG_SPANISH));
+        rv = shabda_syllable_phonemes(vec_get(shabda_syllabify(RF_CLUSTER), 0));
+        var ro = shabda_convert_options_with_timing(0, shabda_timing_new(1, 1, 1));
+        var rn = shabda_ssml_node_clone(shabda_ssml_prosody_percent(1, 0));
+        rn = shabda_ssml_node_clone(shabda_ssml_text(shabda_ssml_node_text(shabda_ssml_text(0))));
+        var rr = shabda_heteronym_rule_clone(shabda_heteronym_lookup("read"));
+        rn = strlen(shabda_strip_diacritics("é")) + strlen(shabda_normalize_with_emphasis("A *b* CD"));
+        alloc_pop();
+        return 0;
+    }
+    return err;
+}
+
+#ifdef CYRIUS_TARGET_LINUX
+# Each request refused, alone and with all after it, in a child with its stderr closed. How
+# many children ended otherwise than by themselves with status 1. (Linux: the exit status is
+# read the way wait4 writes it there.)
+fn _rf_every(what): i64 {
+    RF_AT = 0;
+    RF_N = 0;
+    reset_via(RF);
+    if (_rf_try(what) != 0) { return 0 - 1; }
+    var requests = RF_N;
+    if (requests < 40) { return 0 - 2; }
+    var wrong = 0;
+    var status[8];
+    RF_ON = 0;
+    while (RF_ON < 2) {
+        RF_AT = 1;
+        while (RF_AT <= requests) {
+            RF_N = 0;
+            reset_via(RF);
+            var pid = sys_fork();
+            if (pid == 0) {
+                sys_close(2);
+                var err = _rf_try(what);
+                sys_exit_group(7);
+            }
+            store64(&status, 0);
+            if (sys_waitpid(pid, &status, 0) != pid) { return 0 - 3; }
+            if ((load64(&status) & 0xFFFF) != 0x0100) { wrong = wrong + 1; }
+            RF_AT = RF_AT + 1;
+        }
+        RF_ON = RF_ON + 1;
+    }
+    RF_AT = 0;
+    RF_ON = 0;
+    return wrong;
+}
+test_group("[5] [6] whichever request the Allocator refuses, the process ends with status 1");
+assert_eq(_rf_every(0), 0, "an English conversion");
+assert_eq(_rf_every(1), 0, "a German one with emphasis");
+assert_eq(_rf_every(2), 0, "SSML, in a scope");
+assert_eq(_rf_every(3), 0, "streaming, in a scope");
+assert_eq(_rf_every(4), 0, "the validators, the syllables, the constructors and the clones, in a scope");
+
+test_group("[5] a refusal in a thread ends the process, not the thread");
+fn _rf_worker(arg): i64 {
+    RF_N = 0;
+    RF_AT = 3;
+    return _rf_try(0);
+}
+var th_pid = sys_fork();
+if (th_pid == 0) {
+    sys_close(2);
+    thread_join(thread_create(&_rf_worker, 0));
+    sys_exit_group(7);
+}
+var th_status[8];
+store64(&th_status, 0);
+assert_eq(sys_waitpid(th_pid, &th_status, 0), th_pid, "the child ended");
+assert_eq(load64(&th_status) & 0xFFFF, 0x0100, "with status 1");
+#endif
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

@@ -1,62 +1,65 @@
 # Prosody Control
 
-shabda provides several ways to control speech prosody (emphasis, rate, timing).
+shabda provides several ways to control speech prosody (emphasis, rate, timing). The examples share
+an engine and a slot for the result, a vec of svara `PhonemeEvent`s:
 
-## ConvertOptions
-
-Use `ConvertOptions` with `convert_with()` for per-call control:
-
-```rust
-use shabda::prelude::*;
-
-let g2p = G2PEngine::new(Language::English);
-
-// Enable emphasis detection
-let opts = ConvertOptions::new().with_emphasis(true);
-let events = g2p.convert_with("This is IMPORTANT", &opts).unwrap();
-// "IMPORTANT" gets primary stress + 1.3x duration
-
-// Slow speech (75 WPM, default is 150)
-let opts = ConvertOptions::new().with_speaking_rate(75.0);
-let events = g2p.convert_with("slow and clear", &opts).unwrap();
+```cyrius
+var g = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+var slot = alloc(8);
 ```
 
-## Emphasis Markers
+Each call returns `0`, or a packed error to test with `shabda_is_err`.
 
-When `emphasis: true`, two patterns are detected:
+## Convert options
 
-- **ALL-CAPS** (3+ letters): `"HELLO"` → emphatic stress
-- **\*asterisks\***: `"*important*"` → emphatic stress
+Options are passed to `shabda_convert_with` for per-call control. Each `with_` function returns a new
+set and leaves the one it was given as it was, so one base can serve several:
+
+```cyrius
+var base = shabda_convert_options_new();
+
+# Emphasis detection: "IMPORTANT" gets primary stress and 1.3x duration.
+var emph = shabda_convert_options_with_emphasis(base, 1);
+var err = shabda_convert_with(g, "This is IMPORTANT", emph, slot);
+
+# Slow speech (75 WPM, default is 150).
+var slow = shabda_convert_options_with_speaking_rate(base, f64_from(75));
+err = shabda_convert_with(g, "slow and clear", slow, slot);
+```
+
+## Emphasis markers
+
+When emphasis detection is on, two patterns are read:
+
+- **ALL-CAPS** (3+ letters): `HELLO`
+- **asterisks**: `*important*`
 
 Emphasis boosts vowels to Primary stress and scales duration by 1.3x.
 
-## Speaking Rate
+## Speaking rate
 
-`with_speaking_rate(wpm)` scales all phoneme durations. Clamped to 50-300 WPM. Default is 150 WPM. Minimum durations enforced (30ms consonants, 50ms vowels).
+`shabda_convert_options_with_speaking_rate` takes words per minute as an f64 and scales all phoneme
+durations. The rate is clamped to 50-300 WPM. Default is 150 WPM. Durations do not go below 30 ms for
+a consonant and 50 ms for a vowel.
 
-## Timing Profiles
+## Timing profiles
 
-For fine-grained control, use `TimingProfile` to scale vowels, consonants, and pauses independently:
+A timing profile scales vowels, consonants and pauses independently, each by an f64 factor:
 
-```rust
-use shabda::prelude::*;
+```cyrius
+var crisp = shabda_timing_new(0.8, 1.0, 0.7);    # shorter vowels and pauses
+var drawn = shabda_timing_new(1.3, 1.0, 1.5);    # longer vowels and pauses
 
-let crisp = TimingProfile::new(0.8, 1.0, 0.7);   // shorter vowels + pauses
-let slow = TimingProfile::new(1.3, 1.0, 1.5);     // longer vowels + pauses
-
-let opts = ConvertOptions::new().with_timing(crisp);
+err = shabda_convert_with(g, "one, two, three", shabda_convert_options_with_timing(base, crisp), slot);
 ```
 
 ## SSML
 
-For markup-based control, use `convert_ssml()`:
+For control in the text itself, use `shabda_convert_ssml`:
 
-```rust
-let events = g2p.convert_ssml(r#"
-    Hello <break time="500ms"/>
-    <emphasis level="strong">world</emphasis>
-    <prosody rate="slow">how are you</prosody>
-"#).unwrap();
+```cyrius
+err = shabda_convert_ssml(g, "<speak>Hello <break time=\"500ms\"/> <emphasis level=\"strong\">world</emphasis> <prosody rate=\"slow\">how are you</prosody></speak>", slot);
 ```
 
-Supported tags: `<speak>`, `<break>`, `<emphasis>`, `<prosody>`.
+Supported tags: `<speak>`, `<break>`, `<emphasis>`, `<prosody>`. The text of any other element is
+read, and its tags are ignored.

@@ -1,6 +1,6 @@
 # 0001 — shabdakosh is declared `optional` to work around the dep-sidecar resolver
 
-**Status**: Accepted
+**Status**: Deprecated (2026-12-24, shabda 3.3.0: the workaround is removed, see *Outcome*)
 **Date**: 2026-09-01
 
 ## Context
@@ -73,3 +73,11 @@ plain required deps.
   names, so a consumer that wires `dist/shabda.cyr` as a `[deps]` entry on 6.5.36 —
   dhvani, vansh — hits this from shabda and needs the same workaround. Noted in
   `README.md` beside the bundle instructions.
+
+## Outcome
+
+`optional = true` is gone since shabda 3.3.0. Since cyrius 6.6.18 `cyrius distlib` leaves out of a
+sidecar what the bundle's named deps bring, and shabdakosh 3.3.0's names one stdlib leaf, `unicode`.
+On cyrius 6.7.24 `cyrius deps` resolves `[deps.shabdakosh]` like the other two: from its tag, with a
+commit pin in `cyrius.lock`, and nothing is copied by hand. A consumer that declares only shabda now
+gets shabdakosh with it.

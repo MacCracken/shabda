@@ -135,22 +135,38 @@ test_group("3.0.3: ALL-CAPS emphasis reaches non-ASCII scripts");
 var gem = shabda_normalize_with_emphasis("\xCE\x94\xCE\x95\xCE\x96 ok");
 assert_eq(strstr(gem, SHABDA_EMPHASIS_START) >= 0, 1, "Greek ALL-CAPS gets an emphasis marker");
 
-test_group("3.1.2: a refused builder grow stops the push instead of overflowing");
-# Through 3.1.1 _shabda_sb_reserve returned 0 when the larger buffer was refused,
-# and every push then wrote past the old one. An arena of exactly the builder's
-# header and 16-byte buffer plus an 8-byte canary refuses the first grow.
+test_group("a refused builder grow ends the process instead of overflowing");
+# Through 3.1.1 _shabda_sb_reserve returned 0 when the larger buffer was refused, and
+# every push then wrote past the old one; 3.1.2 to 3.2.0 dropped the byte, and with it the
+# rest of the text from a conversion that said it was well. An arena of exactly the
+# builder's header and 16-byte buffer plus an 8-byte canary refuses the first grow.
 var sb_ar = arena_allocator(48);
 var sb = _shabda_sb_new_a(sb_ar);
 var canary = alloc_via(sb_ar, 8);
 store64(canary, 0x5A5A5A5A5A5A5A5A);
 var sbi = 0;
-while (sbi < 20) { _shabda_sb_push_byte_a(sb_ar, sb, 120); sbi = sbi + 1; }
-assert_eq(load64(canary), 0x5A5A5A5A5A5A5A5A, "push_byte leaves the next allocation alone");
-assert_eq(_shabda_sb_len(sb), 15, "the build stops at the 16-byte buffer, NUL included");
-assert_eq(strlen(_shabda_sb_cstr(sb)), 15, "and stays NUL-terminated");
-_shabda_sb_push_cstr_a(sb_ar, sb, "more than fits");
-assert_eq(load64(canary), 0x5A5A5A5A5A5A5A5A, "push_cstr leaves it alone too");
-assert_eq(_shabda_sb_len(sb), 15, "push_cstr adds nothing it has no room for");
+while (sbi < 15) { _shabda_sb_push_byte_a(sb_ar, sb, 120); sbi = sbi + 1; }
+assert_eq(load64(canary), 0x5A5A5A5A5A5A5A5A, "a full builder leaves the next allocation alone");
+assert_eq(_shabda_sb_len(sb), 15, "15 bytes and the NUL fill the 16-byte buffer");
+assert_eq(strlen(_shabda_sb_cstr(sb)), 15, "and it is NUL-terminated");
+# The next push, in a child with its stderr closed. (Linux: the exit status is read the way
+# wait4 writes it there.)
+#ifdef CYRIUS_TARGET_LINUX
+fn _sb_refused(what): i64 {
+    var status[8];
+    store64(&status, 0);
+    var pid = sys_fork();
+    if (pid == 0) {
+        sys_close(2);
+        if (what == 0) { _shabda_sb_push_byte_a(sb_ar, sb, 120); } else { _shabda_sb_push_cstr_a(sb_ar, sb, "more"); }
+        syscall(SYS_EXIT, 7);
+    }
+    if (sys_waitpid(pid, &status, 0) != pid) { return 0 - 1; }
+    return load64(&status) & 0xFFFF;
+}
+assert_eq(_sb_refused(0), 0x0100, "push_byte ends the process with status 1");
+assert_eq(_sb_refused(1), 0x0100, "and so does push_cstr");
+#endif
 
 # ================================================================
 # accuracy: what an English reader says
@@ -230,6 +246,10 @@ assert_streq(shabda_normalize("قُرْآن"), "قُرْآن", "Arabic: maddah s
 assert_streq(shabda_normalize("هٰذا"), "هٰذا", "Arabic: superscript alef stays");
 assert_streq(shabda_normalize("e\xCC\x81t\xC3\xA9"), "e\xCC\x81t\xC3\xA9", "a Latin combining acute stays");
 assert_streq(shabda_normalize("a \xE0\xA5\x8D b"), "a b", "a mark with no letter before it is dropped");
+assert_streq(shabda_normalize("🅰at Ⓒat"), "at at", "an enclosed letter is dropped, though Unicode calls it alphabetic");
+# U+A7DD is new in Unicode 18.0.0, whose tables the stdlib has since cyrius 6.7.23; with
+# those of 17.0.0 it was no letter and the word became "cat".
+assert_streq(shabda_normalize("ca\xEA\x9F\x9Dt"), "ca\xC9\xB7t", "a letter new in Unicode 18.0.0 stays");
 
 test_group("3.1.3: e.g. and i.e. end no sentence");
 assert_streq(shabda_normalize("Rock, e.g. Elvis."), "rock ,pause for example elvis .pause", "e.g. before a name");

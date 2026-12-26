@@ -205,26 +205,48 @@ assert_eq(shabda_sentence_intonation(SHABDA_STYPE_EXCLAMATION), SVARA_INTONATION
   "exclamation -> exclamatory");
 
 # ================================================================
-# 3.1.2: _shabda_event_new_a builds the record svara_phoneme_event_new builds.
-test_group("3.1.2: an event from an Allocator is svara's event, byte for byte");
-# svara's constructor takes no Allocator, so shabda builds the record itself. It is
-# compared over all sizeof(SvPhonemeEvent) bytes against svara's own, on the default
-# heap (zeroed memory: a field svara adds and sets differs here) and on an arena
-# filled with 0xA5 first (a field svara adds and leaves zero differs there).
-fn _ev_same(a, ph, dur, st): i64 {
-    var want = svara_phoneme_event_new(ph, dur, st);
-    var got = _shabda_event_new_a(a, ph, dur, st);
-    return memeq(want, got, sizeof(SvPhonemeEvent));
+# 3.1.2: the events come from the caller's Allocator. Through 3.2.0 shabda built svara's
+# record itself; since 3.3.0 it calls svara_phoneme_event_new_a.
+test_group("3.1.2: an event from an Allocator");
+# Each field is what was asked for, and the tone is none, on zeroed memory (the default
+# heap) and on an arena filled with 0xA5 first.
+fn _ev_is(a, ph, dur, st): i64 {
+    var e = _shabda_event_a(a, ph, dur, st);
+    if (SvPhonemeEvent_phoneme(e) != ph) { return 0; }
+    if (SvPhonemeEvent_duration(e) != dur) { return 0; }
+    if (SvPhonemeEvent_stress(e) != st) { return 0; }
+    return SvPhonemeEvent_tone(e) == SVARA_TONE_NONE;
 }
 var ev_ar = arena_allocator(4096);
 var ev_blk = arena_alloc(allocator_state(ev_ar), 4096);
 memset(ev_blk, 0xA5, 4096);
 reset_via(ev_ar);
 var ev_d = f64_div(f64_from(3), f64_from(40));
-assert_eq(_ev_same(default_alloc(), SVARA_PH_VOWEL_A, ev_d, SVARA_STRESS_PRIMARY), 1, "a vowel, default heap");
-assert_eq(_ev_same(ev_ar, SVARA_PH_VOWEL_A, ev_d, SVARA_STRESS_PRIMARY), 1, "a vowel, dirtied arena");
-assert_eq(_ev_same(ev_ar, SVARA_PH_SILENCE, f64_from(0), SVARA_STRESS_UNSTRESSED), 1, "a silence, dirtied arena");
-assert_eq(_ev_same(ev_ar, SVARA_PH_PLOSIVE_K, ev_d, SVARA_STRESS_SECONDARY), 1, "a plosive, dirtied arena");
+assert_eq(_ev_is(default_alloc(), SVARA_PH_VOWEL_A, ev_d, SVARA_STRESS_PRIMARY), 1, "a vowel, default heap");
+var ev_u = alloc_used();
+assert_eq(_ev_is(ev_ar, SVARA_PH_VOWEL_A, ev_d, SVARA_STRESS_PRIMARY), 1, "a vowel, dirtied arena");
+assert_eq(_ev_is(ev_ar, SVARA_PH_SILENCE, f64_from(0), SVARA_STRESS_UNSTRESSED), 1, "a silence, dirtied arena");
+assert_eq(_ev_is(ev_ar, SVARA_PH_PLOSIVE_K, ev_d, SVARA_STRESS_SECONDARY), 1, "a plosive, dirtied arena");
+assert_eq(alloc_used() - ev_u, 0, "and the arena's three are not on the default heap");
+
+# An Allocator that refuses the event ends the process with status 1: a 0 among the events
+# would reach the caller as a success. The child does it, with its stderr closed. (Linux:
+# the exit status is read the way wait4 writes it there.)
+#ifdef CYRIUS_TARGET_LINUX
+test_group("an event the Allocator refuses ends the process");
+var rf_room = arena_remaining(allocator_state(ev_ar));
+assert_neq(alloc_via(ev_ar, rf_room - 16), 0, "16 bytes left, an event is 32");
+var rf_pid = sys_fork();
+if (rf_pid == 0) {
+    sys_close(2);
+    var rf_ev = _shabda_event_a(ev_ar, SVARA_PH_VOWEL_A, ev_d, SVARA_STRESS_PRIMARY);
+    syscall(SYS_EXIT, 7);
+}
+var rf_status: i64[1];
+store64(&rf_status, 0);
+assert_eq(sys_waitpid(rf_pid, &rf_status, 0), rf_pid, "the child ended");
+assert_eq(load64(&rf_status) & 0xFFFF, 0x0100, "by itself, with status 1");
+#endif
 
 # ================================================================
 # accuracy: English stress (shabda_assign_stress_english)

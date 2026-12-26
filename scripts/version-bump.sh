@@ -30,4 +30,4 @@ cd "$REPO_ROOT" && cyrius distlib --all
 echo
 echo "Bumped to ${NEW_VERSION}. Next:"
 echo "  - Update CHANGELOG.md (Keep a Changelog: Added/Changed/Fixed/Removed)"
-echo "  - Commit, then tag: git tag v${NEW_VERSION}"
+echo "  - Commit, then tag: git tag ${NEW_VERSION}"

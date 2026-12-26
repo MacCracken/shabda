@@ -1,14 +1,26 @@
-# shabda.fcyr — fuzz harness. Feeds arbitrary bytes into the text-parsing entry
-# points (normalize, SSML parser, the full convert pipeline). None may crash,
-# over-read, or loop forever on hostile input — robustness, not correctness, with
-# one exception since 3.1.2: shabda_convert_a must agree with shabda_convert.
+# shabda.fcyr — fuzz harness. Feeds hostile text into the entry points that read text: the
+# normalizer, the six rule sets, the SSML parser, conversion and speech. None may crash,
+# read or write outside its buffers, loop, or take memory out of proportion to the text.
+# Time is not measured: a rule that reads the word again at each letter fails this run only
+# when it lasts more than the five minutes `cyrius fuzz` allows. tests/hostile.tcyr times
+# long words. Correct speech is the test suites' business too; but five things are checked here:
 #
-# The driver has three parts: a fixed CORPUS of every shape that produced a defect
-# (kept as permanent regressions), random BYTE input including invalid UTF-8, and
-# random MARKUP assembled from SSML fragments so the parser meets half-formed and
-# mismatched structure rather than only noise. The generator is a seeded xorshift,
-# so a failure is reproducible. Before 3.0.3 the driver was two literals and could
-# not reach a single one of the defects this release fixed.
+#   1. shabda_convert_a gives what shabda_convert gives, and keeps nothing on the default
+#      heap (3.1.2).
+#   2. A conversion gives no more than 12 events and takes no more than 4 KB of memory for
+#      a byte of text: a little over the most that was found, which README gives to programs
+#      that must limit a text.
+#   3. Bytes that are not UTF-8, at the edges of words, change no sound around them.
+#   4. SSML nested in order parses up to SHABDA_SSML_MAX_DEPTH and is refused past it.
+#   5. A refused allocation ends the process with status 1, and by no signal.
+#
+# And at the end every engine says a sentence as it did at the start: nothing that came
+# between damaged a table the library keeps.
+#
+# The driver has two parts: a fixed CORPUS of every shape that produced a defect, kept as
+# permanent regressions, and generated input. The generator is a seeded xorshift, so a
+# failure is reproducible. A wrong result ends the run with status 1 and a line that says
+# which; a hang ends at the time limit `cyrius fuzz` gives each harness.
 
 include "lib/hisab.cyr"
 include "lib/goonj.cyr"
@@ -56,10 +68,41 @@ fn _shabda_fuzz_ev_hash(events): i64 {
     return (h ^ n) * 1099511628211;
 }
 
-# The arena shabda_convert_a runs on, created on the first case. Before each
+# The arena shabda_convert_a runs on. Before each
 # conversion it is reset and its current chunk filled with 0xA5: a server's arena
-# hands back what the last request left, never zeroed memory.
+# hands back what the last request left, never zeroed memory. It counts the bytes asked of
+# it (arena_used knows its current chunk only), and it can refuse a request: the _FZ_REFUSED-th
+# since the count began, and with _FZ_REFUSE_REST all after that.
 var _FZ_ARENA = 0;
+var _FZ_BYTES = 0;
+var _FZ_REQUESTS = 0;
+var _FZ_REFUSED = 0;
+var _FZ_REFUSE_REST = 0;
+
+# Count a request of `size` bytes; 1 when it is to be refused.
+fn _fz_request(size): i64 {
+    _FZ_REQUESTS = _FZ_REQUESTS + 1;
+    _FZ_BYTES = _FZ_BYTES + size;
+    if (_FZ_REQUESTS == _FZ_REFUSED) { return 1; }
+    return _FZ_REFUSE_REST == 1 && _FZ_REFUSED > 0 && _FZ_REQUESTS > _FZ_REFUSED;
+}
+fn _fz_ar_alloc(arena, size): i64 {
+    if (_fz_request(size) == 1) { return 0; }
+    return arena_alloc(arena, size);
+}
+fn _fz_ar_realloc(arena, old, old_size, size): i64 {
+    if (_fz_request(size) == 1) { return 0; }
+    var p = arena_alloc(arena, size);
+    if (p == 0) { return 0; }
+    if (old_size < size) { memcpy(p, old, old_size); } else { memcpy(p, old, size); }
+    return p;
+}
+fn _fz_ar_free(arena, p): i64 { return 0; }
+fn _fz_ar_reset(arena): i64 {
+    _FZ_REQUESTS = 0;
+    _FZ_BYTES = 0;
+    return arena_reset(arena);
+}
 
 fn _shabda_fuzz_dirty_reset(): i64 {
     var arena = allocator_state(_FZ_ARENA);
@@ -71,85 +114,138 @@ fn _shabda_fuzz_dirty_reset(): i64 {
     return 0;
 }
 
+# End the run: `what` came out wrong.
+fn _shabda_fuzz_fail(what): i64 {
+    print("fuzz: ", 6);
+    println(what);
+    syscall(SYS_EXIT, 1);
+    return 0;
+}
+
+# What a byte of text may cost, and what a text may cost beside that.
+var _FZ_EVENTS_PER_BYTE = 12;
+var _FZ_MEMORY_PER_BYTE = 4096;
+var _FZ_EVENTS_BASE = 16;
+var _FZ_MEMORY_BASE = 65536;
+
 # 3.1.2: shabda_convert_a on input `s`, twice on the reset arena, must return what
 # shabda_convert returned (`err0`, and events hashing to `want`) both times. The
 # first may chain more chunks onto the arena from the default heap, as a growable
 # arena does; the second, the steady state a server reaches, must keep nothing
-# there. On a difference it says which and ends the run with status 1.
+# there, and has asked for all the memory a conversion takes.
 fn _shabda_fuzz_check_a(g, s, err0, want): i64 {
-    if (_FZ_ARENA == 0) { _FZ_ARENA = arena_allocator_growable(65536); }
-    var slot = alloc(8);
+    var slot[8];
     var bad = 0;
     var pass = 0;
     var heap = 0;
     while (pass < 2) {
         _shabda_fuzz_dirty_reset();
         var u = alloc_used();
-        var err1 = shabda_convert_a(_FZ_ARENA, g, s, slot);
+        var err1 = shabda_convert_a(_FZ_ARENA, g, s, &slot);
         heap = alloc_used() - u;
         if (err1 != err0) { bad = 1; }
-        elif (err1 == 0) { if (_shabda_fuzz_ev_hash(load64(slot)) != want) { bad = 1; } }
+        elif (err1 == 0) { if (_shabda_fuzz_ev_hash(load64(&slot)) != want) { bad = 1; } }
         pass = pass + 1;
     }
     if (heap != 0) { bad = 1; }
-    if (bad == 1) {
-        println("fuzz: shabda_convert_a differs from shabda_convert, or kept default-heap bytes");
-        syscall(SYS_EXIT, 1);
+    if (bad == 1) { _shabda_fuzz_fail("shabda_convert_a differs from shabda_convert, or kept default-heap bytes"); }
+    if (_FZ_BYTES > strlen(s) * _FZ_MEMORY_PER_BYTE + _FZ_MEMORY_BASE) {
+        _shabda_fuzz_fail("a conversion took more than 4 KB for a byte of text");
     }
     return 0;
 }
 
+# `events`, of an SSML document or a plain text of `len` bytes, are no more than it may give.
+fn _shabda_fuzz_check_count(events, len): i64 {
+    if (vec_len(events) > len * _FZ_EVENTS_PER_BYTE + _FZ_EVENTS_BASE) {
+        _shabda_fuzz_fail("more than 12 events for a byte of text");
+    }
+    return 0;
+}
+
+# The arena under what a case takes from the default heap: a scope over it is open while the
+# case runs, and it is reset when the next one starts. The heap never frees, so without it
+# the run kept 5 GB.
+var _FZ_CASE = 0;
+
+fn _fz_case_begin(): i64 {
+    var _g = _fz_engine(0);                      # the engines stay out of the scope
+    if (_FZ_ARENA == 0) {
+        var arena = arena_new_growable(65536);
+        _FZ_ARENA = allocator_new(&_fz_ar_alloc, &_fz_ar_realloc, &_fz_ar_free, &_fz_ar_reset, arena);
+        _FZ_CASE = arena_allocator_growable(1048576);
+    }
+    reset_via(_FZ_CASE);
+    if (alloc_push(_FZ_CASE) != 0) { _shabda_fuzz_fail("no scope for the case"); }
+    return 0;
+}
+
+fn _fz_case_end(): i64 {
+    if (alloc_pop() != 0) { _shabda_fuzz_fail("the case closed a scope that is not its own"); }
+    return 0;
+}
+
 # Feeds `len` bytes at `data` to every text entry point (normalize, expand_numbers, the SSML
-# parser, convert, convert_a, convert_ssml). Returning at all is the pass, and since 3.1.2
-# convert_a must also match convert and keep nothing on the default heap.
+# parser, convert, convert_a, convert_ssml, the rules) and checks 1 and 2 above.
 fn fuzz_main(data, len) {
     if (len == 0) { return 0; }
+    _fz_case_begin();
     var s = _shabda_fuzz_cstr(data, len);
     # Each parser must return without crashing on the arbitrary input.
     var sink = shabda_normalize(s);
     sink = shabda_normalize_with_emphasis(s);
     sink = shabda_expand_numbers(s);
     sink = shabda_ssml_parse(s);
-    var g = shabda_g2p_new(SHABDA_LANG_ENGLISH);
     var slot = alloc(8);
-    _shabda_fuzz_convert(g, s, slot);
-    sink = shabda_convert_ssml(g, s, slot);
+    if (shabda_convert_ssml(_fz_engine(SHABDA_LANG_ENGLISH), s, slot) == 0) {
+        _shabda_fuzz_check_count(load64(slot), strlen(s));
+    }
     # 3.1.3: every language's engine and letter-to-sound rules, on the raw bytes too (the
     # rules see what normalize would have filtered out).
-    if (_FZ_ENGINES == 0) {
-        _FZ_ENGINES = alloc(5 * 8);
-        var k = 0;
-        while (k < 5) { store64(_FZ_ENGINES + k * 8, shabda_g2p_new(k + 1)); k = k + 1; }
-    }
     var j = 0;
-    while (j < 5) { _shabda_fuzz_convert(load64(_FZ_ENGINES + j * 8), s, slot); j = j + 1; }
+    while (j < 6) { _shabda_fuzz_convert(_fz_engine(j), s, slot); j = j + 1; }
     sink = shabda_english_rules(s);
     sink = shabda_spanish_rules(s);
     sink = shabda_german_rules(s);
     sink = shabda_hindi_rules(s);
     sink = shabda_arabic_rules(s);
     sink = shabda_sanskrit_rules(s);
+    _fz_case_end();
     return 0;
 }
 
-# The non-English engines (SHABDA_LANG_* 1..5), built on the first case and kept.
+# The engines, by SHABDA_LANG_* (0..5), built on the first case and kept: a conversion only
+# reads its engine, and an English one for every case came to about 14 GB under --poison.
 var _FZ_ENGINES = 0;
+fn _fz_engine(language): i64 {
+    if (_FZ_ENGINES == 0) {
+        _FZ_ENGINES = alloc(6 * 8);
+        var k = 0;
+        while (k < 6) { store64(_FZ_ENGINES + k * 8, shabda_g2p_new(k)); k = k + 1; }
+    }
+    return load64(_FZ_ENGINES + language * 8);
+}
 
 # shabda_convert on engine `g`, then the convert_a property against it.
 fn _shabda_fuzz_convert(g, s, slot): i64 {
     store64(slot, 0);
     var err0 = shabda_convert(g, s, slot);
     var want = 0;
-    if (err0 == 0) { want = _shabda_fuzz_ev_hash(load64(slot)); }
+    if (err0 == 0) {
+        want = _shabda_fuzz_ev_hash(load64(slot));
+        _shabda_fuzz_check_count(load64(slot), strlen(s));
+    }
+    # Outside the scope: an arena that grows takes its new chunk from the open one.
+    _fz_case_end();
     _shabda_fuzz_check_a(g, s, err0, want);
+    if (alloc_push(_FZ_CASE) != 0) { _shabda_fuzz_fail("no scope for the case"); }
     return 0;
 }
 
 # ---- corpus -----------------------------------------------------------------
-# Every shape that produced a defect in 3.0.3, kept as a permanent regression
-# corpus. Each must return; the harness completing IS the assertion, because the
-# failure mode for all of them was a process kill (SIGSEGV, or lib/vec.cyr's
-# _vec_die -> syscall(SYS_EXIT, 1)) rather than a value we could check.
+# Every shape that produced a defect, kept as a permanent regression corpus. Returning is
+# most of the assertion: what these did was to kill the process (SIGSEGV, or lib/vec.cyr's
+# _vec_die -> syscall(SYS_EXIT, 1)) or to keep it busy for minutes.
 fn _fz(lit): i64 {
     return fuzz_main(lit, strlen(lit));
 }
@@ -238,6 +334,47 @@ fn _corpus(): i64 {
     _fz("3.14159");
     _fz("0.0000001");
     _fz("...");
+    _long();
+    return 0;
+}
+
+# 3.3.0: long runs. docs/audit/2026-12-25-audit.md has what each did: minutes in one word
+# (a run of vowels or of consonants, schwa and r, German e and i), the most events and the
+# most memory for a byte (groups of 18 digits), elements nested around a long text.
+#
+# Under --poison no block is used a second time, and the whole run takes more than 8 GB:
+# there these runs are a tenth as long, and the generated input has a quarter of the rounds.
+var _FZ_SHORTER = 1;
+var _FZ_FEWER = 1;
+#ifdef CYRIUS_POISON
+_FZ_SHORTER = 10;
+_FZ_FEWER = 4;
+#endif
+
+fn _long(): i64 {
+    _fz_rep("y", 100000 / _FZ_SHORTER, "");
+    _fz_rep("e", 20000 / _FZ_SHORTER, "");
+    _fz_rep("ld", 10000 / _FZ_SHORTER, "");
+    _fz_rep("\xC3\xA9", 10000 / _FZ_SHORTER, "");
+    _fz_rep("ar", 20000 / _FZ_SHORTER, "");
+    _fz_rep("eg", 20000 / _FZ_SHORTER, "");
+    _fz_rep("ig", 10000 / _FZ_SHORTER, "");
+    _fz_rep("e.g.", 10000 / _FZ_SHORTER, "");
+    _fz_rep("\xE0\xA4\x95\xE0\xA5\x8D", 5000 / _FZ_SHORTER, "");
+    _fz_rep("7", 50000 / _FZ_SHORTER, "");
+    _fz_rep("7777777777777777777%", 500 / _FZ_SHORTER, "");
+    _fz_rep("777777777777777777 ", 500 / _FZ_SHORTER, "");
+    _fz_rep("$77", 5000 / _FZ_SHORTER, "");
+    _fz_rep("1,000", 5000 / _FZ_SHORTER, "");
+    _fz_rep("7.7.", 5000 / _FZ_SHORTER, "");
+    _fz_rep("a!", 10000 / _FZ_SHORTER, "");
+    _fz_rep("*A* ", 5000 / _FZ_SHORTER, "");
+    _fz_rep("<phoneme>", 255, "word ");
+    _fz_rep("<emphasis level=\"strong\">", 255, "word ");
+    _fz_rep("&#x26;", 5000 / _FZ_SHORTER, "");
+    _fz_rep("<!---->", 5000 / _FZ_SHORTER, "x");
+    _fz_rep("<![CDATA[x]]>", 5000 / _FZ_SHORTER, "");
+    _fz_rep("<break strength=\"none\"/>", 1000 / _FZ_SHORTER, "x");
     return 0;
 }
 
@@ -312,13 +449,285 @@ fn _fz_markup(rounds, frags): i64 {
     return 0;
 }
 
-# Fuzz driver: the regression corpus, 400 random-byte rounds and 400 random-markup rounds.
-# Prints "fuzz: ok" once all of them return.
+# ---- bytes that are not UTF-8, at the edges of words --------------------------
+fn _fz_bad(k): cstring {
+    if (k == 0)  { return "\xC0\x80"; }
+    if (k == 1)  { return "\xC1\xBF"; }
+    if (k == 2)  { return "\xE0\x80\xAF"; }
+    if (k == 3)  { return "\xE0\x9F\xBF"; }
+    if (k == 4)  { return "\xED\xA0\x80"; }
+    if (k == 5)  { return "\xF0\x80\x80\x80"; }
+    if (k == 6)  { return "\xF4\x90\x80\x80"; }
+    if (k == 7)  { return "\xF7\xBF\xBF\xBF"; }
+    if (k == 8)  { return "\xFF"; }
+    if (k == 9)  { return "\x80"; }
+    if (k == 10) { return "\xBF\xBF"; }
+    if (k == 11) { return "\xC3"; }
+    if (k == 12) { return "\xE2\x82"; }
+    return "\xF0\x9F\x98";
+}
+
+fn _fz_word(k): cstring {
+    if (k == 0)  { return "water"; }
+    if (k == 1)  { return "Zebra"; }
+    if (k == 2)  { return "caf\xC3\xA9"; }
+    if (k == 3)  { return "ma\xC3\xB1ana"; }
+    if (k == 4)  { return "sch\xC3\xB6n"; }
+    if (k == 5)  { return "\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8\xE0\xA5\x8D\xE0\xA4\xA4\xE0\xA5\x87"; }
+    if (k == 6)  { return "\xD9\x83\xD8\xAA\xD8\xA7\xD8\xA8"; }
+    if (k == 7)  { return "y"; }
+    return "the";
+}
+
+# A few words with bad sequences before and after them, and the same words without: the
+# events must be the same in every language.
+fn _fz_edges(rounds): i64 {
+    var slot = alloc(8);
+    var r = 0;
+    while (r < rounds) {
+        var with_bad = str_builder_new();
+        var without = str_builder_new();
+        var n = (_fz_rand() % 5) + 1;
+        var i = 0;
+        while (i < n) {
+            var w = _fz_word(_fz_rand() % 9);
+            if (i > 0) { str_builder_add_cstr(with_bad, " "); str_builder_add_cstr(without, " "); }
+            if (_fz_rand() % 2 == 0) { str_builder_add_cstr(with_bad, _fz_bad(_fz_rand() % 14)); }
+            str_builder_add_cstr(with_bad, w);
+            str_builder_add_cstr(without, w);
+            if (_fz_rand() % 2 == 0) { str_builder_add_cstr(with_bad, _fz_bad(_fz_rand() % 14)); }
+            i = i + 1;
+        }
+        var bad = str_cstr(str_builder_build(with_bad));
+        var good = str_cstr(str_builder_build(without));
+        fuzz_main(bad, strlen(bad));
+        _fz_case_begin();
+        var j = 0;
+        while (j < 6) {
+            if (shabda_convert(_fz_engine(j), good, slot) != 0) { _shabda_fuzz_fail("words were refused"); }
+            var want = _shabda_fuzz_ev_hash(load64(slot));
+            if (shabda_convert(_fz_engine(j), bad, slot) != 0) { _shabda_fuzz_fail("bad bytes refused the words"); }
+            if (_shabda_fuzz_ev_hash(load64(slot)) != want) {
+                _shabda_fuzz_fail("bytes that are not UTF-8 changed the words around them");
+            }
+            j = j + 1;
+        }
+        _fz_case_end();
+        r = r + 1;
+    }
+    return 0;
+}
+
+# ---- long digit strings ------------------------------------------------------
+# Up to 4,000 digits with a separator now and then, as a number, an amount or a list.
+fn _fz_digits(rounds): i64 {
+    var r = 0;
+    while (r < rounds) {
+        var n = (_fz_rand() % 4000) + 1;
+        var every = (_fz_rand() % 40) + 1;
+        var buf = alloc(n + 1);
+        var i = 0;
+        while (i < n) {
+            var c = 48 + _fz_rand() % 10;
+            if (_fz_rand() % every == 0) { c = load8(" ,.-%$:/st" + _fz_rand() % 10); }
+            store8(buf + i, c);
+            i = i + 1;
+        }
+        store8(buf + n, 0);
+        fuzz_main(buf, n);
+        r = r + 1;
+    }
+    return 0;
+}
+
+# ---- nested SSML -------------------------------------------------------------
+fn _fz_open(k): cstring {
+    if (k == 0) { return "<emphasis level=\"strong\">"; }
+    if (k == 1) { return "<emphasis level='reduced'>"; }
+    if (k == 2) { return "<prosody rate=\"120%\">"; }
+    if (k == 3) { return "<phoneme>"; }
+    if (k == 4) { return "<speak>"; }
+    return "<x a=\"b\">";
+}
+fn _fz_close(k): cstring {
+    if (k < 2)  { return "</emphasis>"; }
+    if (k == 2) { return "</prosody>"; }
+    if (k == 3) { return "</phoneme>"; }
+    if (k == 4) { return "</speak>"; }
+    return "</x>";
+}
+
+# Up to 300 elements inside one another, in order, with a word or a few thousand bytes of
+# text at the bottom and a word between some of them. The outermost is no <speak>, which
+# the parser takes for the document and counts by itself.
+fn _fz_nest(rounds): i64 {
+    var kinds = alloc(300 * 8);
+    var slot = alloc(8);
+    var r = 0;
+    while (r < rounds) {
+        _fz_case_begin();
+        var depth = (_fz_rand() % 300) + 1;
+        var sb = str_builder_new();
+        var i = 0;
+        while (i < depth) {
+            var k = _fz_rand() % 6;
+            if (i == 0) { k = _fz_rand() % 4; }
+            store64(kinds + i * 8, k);
+            str_builder_add_cstr(sb, _fz_open(k));
+            if (_fz_rand() % 4 == 0) { str_builder_add_cstr(sb, "seven "); }
+            i = i + 1;
+        }
+        var words = _fz_rand() % 400;
+        while (words > 0) { str_builder_add_cstr(sb, "deep&amp;"); words = words - 1; }
+        while (i > 0) {
+            i = i - 1;
+            str_builder_add_cstr(sb, _fz_close(load64(kinds + i * 8)));
+        }
+        var doc = str_cstr(str_builder_build(sb));
+        var len = strlen(doc);
+        _fz_case_end();                          # to parse on the arena that counts
+        _shabda_fuzz_dirty_reset();
+        if (alloc_push(_FZ_ARENA) != 0) { _shabda_fuzz_fail("no scope for the parse"); }
+        var nodes = shabda_ssml_parse(doc);
+        _fz_case_end();
+        if (alloc_push(_FZ_CASE) != 0) { _shabda_fuzz_fail("no scope for the case"); }
+        if ((nodes != 0) != (depth <= SHABDA_SSML_MAX_DEPTH)) { _shabda_fuzz_fail("the depth limit moved"); }
+        if (_FZ_BYTES > 16 * len + 4096) { _shabda_fuzz_fail("a parse kept more than 16 bytes for a byte of markup"); }
+        if (nodes != 0) {
+            i = 0;
+            while (i < vec_len(nodes)) {
+                if (shabda_ssml_node_eq(vec_get(nodes, i), shabda_ssml_node_clone(vec_get(nodes, i))) == 0) {
+                    _shabda_fuzz_fail("a clone is not equal to its node");
+                }
+                i = i + 1;
+            }
+            if (shabda_convert_ssml(_fz_engine(SHABDA_LANG_ENGLISH), doc, slot) == 0) {
+                _shabda_fuzz_check_count(load64(slot), len);
+            }
+        }
+        _fz_case_end();
+        r = r + 1;
+    }
+    return 0;
+}
+
+# ---- options and speech ------------------------------------------------------
+# A number for a scale or a rate: ordinary, 0, negative, huge, infinite or not a number.
+fn _fz_scale(): i64 {
+    var k = _fz_rand() % 10;
+    if (k == 0) { return 0; }
+    if (k == 1) { return f64_from(0 - 1); }
+    if (k == 2) { return f64_from(1000000000000); }
+    if (k == 3) { return 0x7FF0000000000000; }
+    if (k == 4) { return 0x7FF8000000000000; }
+    return f64_div(f64_from((_fz_rand() % 400) + 1), f64_from(100));
+}
+
+# Random words and options, converted and spoken at 16 kHz.
+fn _fz_speech(rounds): i64 {
+    var voice = svara_voice_new_male();
+    var slot = alloc(8);
+    var r = 0;
+    while (r < rounds) {
+        _fz_case_begin();
+        var sb = str_builder_new();
+        var n = (_fz_rand() % 3) + 1;
+        while (n > 0) {
+            str_builder_add_cstr(sb, _fz_word(_fz_rand() % 9));
+            str_builder_add_cstr(sb, _fz_bad(_fz_rand() % 14));
+            str_builder_add_cstr(sb, " ");
+            n = n - 1;
+        }
+        var text = str_cstr(str_builder_build(sb));
+        var o = shabda_convert_options_with_emphasis(0, _fz_rand() % 2);
+        if (_fz_rand() % 2 == 0) { o = shabda_convert_options_with_speaking_rate(o, _fz_scale()); }
+        if (_fz_rand() % 2 == 0) {
+            o = shabda_convert_options_with_timing(o, shabda_timing_new(_fz_scale(), _fz_scale(), _fz_scale()));
+        }
+        var err = shabda_speak_with(_fz_engine(_fz_rand() % 6), text, voice, f64_from(16000), o, slot);
+        if (err == 0 && svara_is_err(load64(slot)) == 1) { _shabda_fuzz_fail("an error for samples"); }
+        _fz_case_end();
+        r = r + 1;
+    }
+    return 0;
+}
+
+# ---- an Allocator that refuses -----------------------------------------------
+#ifdef CYRIUS_TARGET_LINUX
+# A conversion of random bytes or digits with a random request refused, in a child with its
+# stderr closed: it ends with status 1, or 0 when it asked for fewer.
+fn _fz_refusals(rounds): i64 {
+    var status = alloc(8);
+    var slot = alloc(8);
+    var buf = alloc(65);
+    var r = 0;
+    while (r < rounds) {
+        var i = 0;
+        while (i < 64) {
+            store8(buf + i, 32 + _fz_rand() % 95);
+            if (_fz_rand() % 8 == 0) { store8(buf + i, 1 + _fz_rand() % 255); }
+            i = i + 1;
+        }
+        store8(buf + 64, 0);
+        _shabda_fuzz_dirty_reset();
+        _FZ_REFUSED = (_fz_rand() % 400) + 1;
+        _FZ_REFUSE_REST = _fz_rand() % 2;
+        var g = _fz_engine(_fz_rand() % 6);
+        var pid = sys_fork();
+        if (pid == 0) {
+            sys_close(2);
+            var err = shabda_convert_a(_FZ_ARENA, g, buf, slot);
+            if (_FZ_REQUESTS >= _FZ_REFUSED) { sys_exit_group(7); }
+            sys_exit_group(0);
+        }
+        store64(status, 0);
+        if (sys_waitpid(pid, status, 0) != pid) { _shabda_fuzz_fail("no child to wait for"); }
+        var st = load64(status) & 0xFFFF;
+        if (st != 0 && st != 0x0100) {
+            _shabda_fuzz_fail("a refused allocation did not end the process with status 1");
+        }
+        r = r + 1;
+    }
+    _FZ_REFUSED = 0;
+    _FZ_REFUSE_REST = 0;
+    return 0;
+}
+#endif
+
+# What the engines make of one sentence, all six in one number.
+fn _fz_reference(): i64 {
+    var slot = alloc(8);
+    var h = 0;
+    var j = 0;
+    while (j < 6) {
+        var err = shabda_convert(_fz_engine(j), "I read the lead zorple, 1,024 caf\xC3\xA9s.", slot);
+        if (err != 0) { _shabda_fuzz_fail("the sentence was refused"); }
+        h = h * 31 + _shabda_fuzz_ev_hash(load64(slot));
+        j = j + 1;
+    }
+    return h;
+}
+
+# Fuzz driver: the corpus, then the generated input. Prints "fuzz: ok" once all of it came
+# out right.
 fn main() {
     alloc_init();
+    var before = _fz_reference();
+    _fz_case_begin();                            # makes the two arenas
+    _fz_case_end();
+    # First, for a child costs more the more memory its parent holds.
+    #ifdef CYRIUS_TARGET_LINUX
+    _fz_refusals(1000 / _FZ_FEWER);
+    #endif
     _corpus();
-    _fz_random(400, 64);
-    _fz_markup(400, 24);
+    _fz_random(3000 / _FZ_FEWER, 64);
+    _fz_random(60 / _FZ_SHORTER, 4000);
+    _fz_markup(2000 / _FZ_FEWER, 24);
+    _fz_edges(1000 / _FZ_FEWER);
+    _fz_digits(40 / _FZ_SHORTER);
+    _fz_nest(1000 / _FZ_FEWER);
+    _fz_speech(1000 / _FZ_FEWER);
+    if (_fz_reference() != before) { _shabda_fuzz_fail("a sentence is no longer said as at the start"); }
     println("fuzz: ok");
     return 0;
 }

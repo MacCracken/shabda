@@ -9,8 +9,26 @@ If you discover a security vulnerability, please report it responsibly:
 3. Include a detailed description and reproduction steps
 4. Allow 90 days for a fix before public disclosure
 
+## What to expect
+
+shabda takes text of any length and any bytes as untrusted. No text may make it read or write outside
+its buffers, crash, hang, take time or memory out of proportion to its length, or damage what it keeps
+for the next call. A text that does is a vulnerability. A wrong pronunciation is not.
+
+These are the caller's:
+
+- **The length of a text, and the length of the speech it asks for.** The README's
+  [Text from outside](README.md#text-from-outside) says what a byte can cost. A text of more than
+  256 MB ends the process with status 1.
+- **An Allocator that grows.** A refused allocation ends the process with status 1.
+- **SSML, options, inventories and phoneme lists** are taken to come from the program itself. They are
+  held to the same rules, but a document may ask for pauses of days.
+
+The last audit is [docs/audit/2026-12-25-audit.md](docs/audit/2026-12-25-audit.md). CI runs its regression
+tests, which time long words, and `cyrius fuzz`, which holds what a byte of text may give and take.
+
 ## Supported Versions
 
 | Version | Supported |
 |---------|-----------|
-| 0.1.x   | Yes       |
+| The latest 3.x release | Yes |

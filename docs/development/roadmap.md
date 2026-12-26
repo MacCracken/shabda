@@ -54,7 +54,7 @@ after a voiced one, `AH0 Z` after a hissing one; -ed is T, D, or a vowel and D. 
 exception list: "says" is the second most frequent miss, and "including", "using", "falling",
 "staring", "spirits", "wishes" and "ones" also came out wrong.
 
-**First step.** In `_shabda_engine_lookup_a` (`src/engine.cyr`), where `_shabda_dict_entry_a` finds
+**First step.** In `_shabda_engine_lookup_a` (`src/engine.cyr`), where `shbdk_dict_lookup_entry` finds
 nothing for an English word, call a new function in `src/rules.cyr` that tries the endings in a
 fixed order. It takes the Allocator like the rest.
 
@@ -68,23 +68,6 @@ in the dictionary changes.
 dictionary](https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict), 126,052
 different words.
 
-### 3. Security audit
-
-**Missing today.** There is no `docs/audit/`. hoosh gives text from the network to `shabda_convert`,
-so that path takes untrusted input. The 3.0.3 sweep fixed 13 defects and set a depth limit for SSML,
-but no adversarial audit in the manner of shabdakosh's has run. Do it before the next release.
-
-**Approach.** Read for lengths, depths and size arithmetic, one path at a time: first plain text
-(normalize, the number reader, the rules), then SSML. No program reaches SSML from the network today
-(hoosh never calls `shabda_convert_ssml`), so rank it as a risk for users of the library.
-
-**First step.** Grow `fuzz/shabda.fcyr`, which already sends random bytes and markup through all six
-engines, with very long digit strings, deeply nested SSML, and invalid UTF-8 at the edges of words.
-Then add `cyrius fuzz` to `.github/workflows/ci.yml`: CI does not run it today.
-
-**Done when** `docs/audit/` holds a dated report, the harness runs in CI, and every finding has a
-regression test.
-
 ## Waiting
 
 ### Questions, statements and phrase ends
@@ -92,8 +75,8 @@ regression test.
 Waits for svara to take a pitch line for the whole sentence (svara's roadmap, "Finish the planned
 renderer"). shabda asks for it.
 
-**Wrong today.** `shabda_convert_with_a` calls `shabda_detect_intonation` and uses the answer for
-nothing. "You are going home on Monday morning." and the same words with a question mark give the
+**Wrong today.** A conversion never asks `shabda_detect_intonation` what kind of sentence it has.
+"You are going home on Monday morning." and the same words with a question mark give the
 same 67,830 samples.
 
 **Approach.** Keep the sentence type with the events, and mark which syllables carry word stress and
@@ -133,10 +116,20 @@ its measurement. Still open, each with what it waits for:
 - **For another library:**
   - **shabdakosh: stress in a dictionary loaded from IPA, PLS or a varna lexicon.** It reads none
     from the IPA marks (ˈ ˌ), so those words take the stress rules.
-  - **varna: inventory gaps**, which validation reports: English /ɜ aɪ aʊ ɔɪ/, Hindi /aː ɽ z q x ɣ/,
-    Sanskrit h.
-  - **svara and shabdakosh: forms that take an Allocator**, a constructor in one and a lookup in the
-    other, so shabda can drop its `_shabda_event_new_a` and `_shabda_dict_entry_a` copies.
+  - **varna: inventory gaps** (2.7.0 closed English's). Validation reports Hindi /aː ɽ z q x ɣ/ and
+    Sanskrit h, and passes over the German diphthongs /aɪ aʊ ɔɪ/, which have no symbol here until
+    varna's German has them.
+  - **varna: tables on the caller's heap.** varna builds each table at first use and keeps it, on
+    whatever heap `alloc` serves at that moment, and stores the pointer with a plain store. shabda
+    builds the ones it asks for on the freelist heap (`_shabda_kept0` in `src/error.cyr`). That does
+    not help when other code had varna build a table inside an allocation scope, or when the first
+    use comes after a thread has started and `alloc_reset()` follows: the validators and
+    `shabda_detect_language` then read freed memory. No conversion does (the
+    [audit](../audit/2026-12-25-audit.md), finding 9). When varna keeps its own tables safe, its
+    functions need no wrapping.
+  - **svara: no limit before rendering.** `svara_sequence_render` renders every phoneme and keeps
+    the samples before it adds up whether the result fits. `shabda_speak_with` counts first (finding
+    11). When svara does, that count can go.
 - **For a program that speaks the language through shabda.** None does yet:
   - **Stress outside English:** Spanish's orthographic rule (an accent wins; else a word ending in a
     vowel, n or s stresses the penult, others the last), German stem stress with unstressed
@@ -184,13 +177,8 @@ these papers leave stress out.
 
 ## Small corrections to make
 
-- `README.md`: the version badge says 3.1.3; the release is 3.2.0.
-- `CLAUDE.md` calls this file "Milestones through v1.0". It holds open work.
-- `docs/guides/prosody-control.md` shows Rust code, and says "Default is 150 WPM". Fix the code now,
-  and the number after svara's timing fix.
-- `scripts/bench-history.sh` still runs `cargo bench`. The benchmarks are
-  `cyrius bench tests/shabda.bcyr`.
-- shabda builds on shabdakosh's word list, which comes from the CMU Pronouncing Dictionary. Its
-  licence asks for the copyright notice in the documentation of every binary that holds it, and no
-  file here has it. Take the text from shabdakosh when it lands there, and say in `README.md` that a
-  program built with shabda must carry it.
+- `docs/guides/error-handling.md`, `logging.md` and `multi-language.md` still show the Rust crate.
+  `logging.md` describes trace output that the port does not have, and `multi-language.md` leaves out
+  Arabic and Sanskrit.
+- `docs/guides/prosody-control.md` says "Default is 150 WPM". Correct the number after svara's timing
+  fix.

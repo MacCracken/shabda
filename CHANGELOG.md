@@ -1,5 +1,187 @@
 # Changelog
 
+## [3.3.0] — 2026-12-26
+
+**Cyrius 6.7.24, the newest shabdakosh, svara and varna, and a security audit.** varna 2.7.0 has the
+four English sounds its inventory lacked, so shabda gives them their IPA and validates them. The tables
+shabda keeps between calls no longer go with an allocation scope of the caller's. The audit
+([report](docs/audit/2026-12-25-audit.md)) found 19 faults in 3.2.0, all repaired here.
+
+**Update if a text can come from outside.** 4,096 letters *y* took 3.2.0 a second to convert, 16,384 of
+them 17 seconds, and longer words minutes. The fault came with the English context rules of 3.1.3.
+
+- Requires **shabdakosh 3.3.0**, **svara 3.15.0** and **varna 2.7.0**, and with them
+  **cyrius 6.7.23 or later** (hisab 3.6.0's floor; it was 6.7.2). A manifest that names one of the
+  three beside shabda must move it too.
+- No function is added or removed, and no signature changes.
+- **1,704 assertions / 13 suites.** 3.2.0's suites hold 1,393; the 1,404 its entry gives also counted
+  their 11 summary lines. `cyrius fuzz`, `--poison` and `--bounds` pass.
+
+### How it was measured
+
+54,359 lines were converted in each of the six languages, with the default options and with emphasis
+detection on, by 3.2.0 on cyrius 6.7.18 and by this release on 6.7.24; every seventh line also went,
+in English, through SSML and streaming. **Every event is the same**: phoneme, duration, stress and tone.
+
+Every code point but NUL and the surrogates was then converted in the six languages, alone and inside
+"cat". Only words with one of 12,860 characters new in Unicode 18.0.0 give other events. And
+`shabda_speak_with` rendered 201 lines in each language at 44.1 kHz, with two sets of options, to the same
+samples bit for bit (on x86_64).
+
+The audit's repairs came after these runs. With them in, another 71,706 lines were compared with 3.2.0, in
+each language with the default options and with emphasis and a slower rate, and in one language each
+through SSML and streaming. **Every event is the same** again. Against the tree before the repairs, 30,000
+random UTF-8 texts gave the same events, 30,000 random SSML documents all but one, which nests a strong
+emphasis, and 60 texts spoken in each language with three sets of options the same samples.
+
+### Changed (output differs from 3.2.0)
+
+- **`shabda_phoneme_to_ipa` and `shabda_phoneme_to_ipa_for` (English) name four more phonemes**:
+  `aɪ` (PRICE), `aʊ` (MOUTH), `ɔɪ` (CHOICE) and `ɝ` (NURSE), as varna 2.7.0 writes them. They
+  returned 0.
+- **`shabda_varna_inventory_gaps` is empty.** It listed those four.
+- **The English inventory of `shabda_inventory_for` and `shabda_g2p_phoneme_inventory` holds 40 phonemes**,
+  from 36: those four are in it. `shabda_validate_phonemes` reports one of the four when the inventory it is
+  given lacks it, as Spanish's does, and so does `shabda_validate_phonemes_for` with English; both passed
+  over it.
+- **`shabda_validate_phonotactics` starts a new run at every vowel and at a silence.** It skipped a
+  phoneme without IPA before it looked for a vowel, so the consonants on both sides of PRICE, MOUTH,
+  CHOICE or NURSE, or of a hyphen's silence, counted as one cluster: "strives" was reported as
+  `stɹvz`. Of the 10,617 English dictionary words, 129 now have a report, from 249. A run before a
+  silence is held to the coda limit, as one at the end is.
+- **`shabda_detect_language` counts Latin letters only.** varna 2.7.0's scripts also hold the marks
+  and punctuation that scripts share, so a letter now counts when it is in Latin and in no other
+  script varna has. Over all single code points, 1,667 are read as English, from 452:
+  - new are ª and º, so "1º" is English now, and the letters after U+024F: Vietnamese, IPA, fullwidth
+    and others;
+  - × and ÷ no longer are.
+- **`shabda_normalize` and `shabda_normalize_with_emphasis` keep the letters, letter-like numerals and
+  combining marks that Unicode 18.0.0 added**, 12,860 of them. 3.2.0 dropped them. The stdlib's tables
+  are those of 18.0.0 since cyrius 6.7.23, and were those of 17.0.0. A word with such a letter can
+  convert differently: "ca", U+A7DD, "t" was read as "cat", /kæt/, and gives /kət/ now. No other
+  character is kept or dropped differently.
+- **Bytes that are not UTF-8 are one U+FFFD for each bad sequence**, which no engine reads, and what
+  follows them stays. An overlong form passed for the character it spells: written so, a NUL cut the text,
+  a digit was read out, and a space parted two words. A lead byte alone swallowed what came after it, so
+  `yes\xE2. No` was "yesno" without a pause.
+- **`<emphasis level="strong">` lengthens a vowel 1.3 times once**, however many are around it. Each one
+  did it again: 30 made a vowel of five minutes.
+- **`<break time="0s"/>` and `strength="none"` give no event.** They gave a silence of length 0, which
+  svara refuses.
+- **A refused allocation of shabda's own ends the process** with status 1 and a message, in whichever
+  thread, as a refused grow already did. It was a write through a null pointer, or a text cut short and
+  returned as if whole. This covers every conversion, but not what svara allocates in `shabda_speak` or
+  shabdakosh in `shabda_g2p_new`.
+- **An argument of 0** is an `InvalidInput` error where the function returns errors, and otherwise an
+  empty text, an empty list or the default options. Most were read through. A function that reads a
+  field of a handle still needs the handle.
+- **The longest text is 268,435,456 bytes** on the default heap, and two fewer in an arena; a longer one
+  ends the process with status 1. 3.2.0 counted characters, not bytes: as many of them on the default
+  heap, half as many in an arena. So a longer text in a script of two or three bytes a letter, which it
+  could take on the default heap, no longer converts.
+
+### Fixed
+
+The audit's findings, all of them in 3.2.0 too. Its report gives each one's trigger and repair.
+
+- **Long words took time with the square of their length.** Times on one machine, before and after:
+  - English words that are one run of vowels or of consonants: 16,384 letters *y*, 17.6 s and 39 ms;
+  - English words of *ar*, *or* and the like: 65,536 bytes, 2.98 s and 56 ms;
+  - German words of many *e* or *i*: 65,536 bytes of *eg*, 4.15 s and 69 ms;
+  - `shabda_syllabify`, which no conversion calls: a cluster of 32,768 consonants, 11.9 s and 5 ms.
+- **`shabda_speak` refuses speech that is too long before it renders it.** 32,768 digits at 44.1 kHz took
+  over a minute and 6.7 GB to be refused; they take 0.16 s and 30 MB.
+- **A pause of no length no longer refuses the whole text** in `shabda_speak_with`: a pause scale of 0
+  leaves the pauses out. A text in which every event is of length 0 is still an error.
+- **Nested SSML costs what flat SSML does.** 255 `<phoneme>` elements around 400,000 bytes kept 196 MB,
+  and now 0.8.
+- **`shabda_ssml_node_clone` and `shabda_ssml_node_eq` take a tree of any depth.** One of 100,000 levels
+  ran out of stack.
+- **A conversion takes less memory**: in an arena 184 bytes for a byte of English prose, from 484, and 279
+  for a letter of a word that is one letter repeated, from 896. Its syllables held empty slots, and it
+  validated its phonemes and threw the result away. It no longer does.
+- **`shabda_is_content_word` and `shabda_is_foreign_word` keep nothing** on the default heap.
+- **`shabda_select_phonemes` takes a rule whose variant is negative** as it does one that is too large: the
+  first pronunciation. It ended the process.
+- **On aarch64 a thread that finds one of shabda's kept tables finds all of it.** The pointer was stored
+  with nothing to keep the order. Seen by reading; no run showed it.
+
+And beside them:
+
+- **A table first used inside an allocation scope was lost with it.** The heteronym rules, the English
+  letter-to-sound rules and varna's inventories, phonotactics and scripts are built once and kept. If
+  the first use came between `alloc_push` and `alloc_pop` (cyrius 6.7.19), they were built in the
+  caller's memory, and the next conversion after the scope read freed memory and could crash.
+  `alloc_reset` did the same. shabda now builds them on the freelist heap, which neither touches.
+  `tests/scope.tcyr` holds it. Two cases are left, both of varna's tables, which only the validators and
+  `shabda_detect_language` read: one that other code had varna build first is where that code put it, and
+  one first used after a thread has started goes with `alloc_reset`. Make the engines before the threads.
+- **The CMU Pronouncing Dictionary's copyright notice** (`LICENSE-CMUDICT`, named in the README). The
+  program holds shabdakosh's word list, which comes from that dictionary, and its licence asks a
+  program's documentation to carry the notice. No release before this one did; from now on it is
+  published beside the program.
+- **The LICENSE notice says "version 3 of the License only"**, as the manifest always did.
+- **`scripts/bench-history.sh` runs the Cyrius benchmarks.** It still called `cargo bench`.
+- **The workflows download the cyrius installer before they run it.** In `curl | sh` a failed download
+  runs an empty script, which succeeds.
+
+### Dependencies
+
+- **shabdakosh 3.2.0 → 3.3.0, svara 3.14.0 → 3.15.0, varna 2.6.0 → 2.7.0**, and through svara
+  hisab 3.5.0 → 3.6.0, naad 2.3.5 → 2.3.6 and goonj 2.3.2 → 2.4.0.
+- **shabdakosh is no longer declared `optional`** ([ADR-0001](docs/adr/0001-shabdakosh-declared-optional.md)).
+  `cyrius deps` resolves it from its tag with a commit pin, and a consumer that names only shabda gets
+  it too.
+- shabda uses svara's `svara_phoneme_event_new_a` and shabdakosh's own lookups. Its copies of both are
+  gone: since shabdakosh 3.3.0 a lookup of a lowercase word allocates nothing.
+- **`freelist`** joins the stdlib list. A consumer gets it with svara.
+
+### Performance
+
+Fastest of 24 alternated runs of each build in one session: 3.2.0 on cyrius 6.7.18 against this release on
+6.7.24. The machine was busy, which moves times by a factor of 2, so the instructions that the program
+itself runs were counted too. Those repeat to one in a thousand; a lookup's do not, because each process
+seeds its hash anew, and the median of 30 runs stands here.
+
+| Benchmark | 3.2.0 | 3.3.0 | Time | Instructions |
+|---|---:|---:|---:|---:|
+| g2p_hello_world | 22.83 µs | 10.03 µs | -56% | -60% |
+| g2p_sentence | 101.09 µs | 48.62 µs | -52% | -51% |
+| g2p_sentence_arena | 93.09 µs | 44.70 µs | -52% | -51% |
+| speak_hello | 4.05 ms | 3.41 ms | -16% | -9% |
+| speak_sentence | 12.22 ms | 10.74 ms | -12% | -8% |
+| dict_english_construction | 16.85 ms | 14.57 ms | -13% | -26% |
+| dict_lookup_hit | 196 ns | 148 ns | -24% | -15% |
+| dict_lookup_miss | 222 ns | 158 ns | -29% | -18% |
+
+The audit's repairs take 31 to 44% of a conversion's instructions, and none of the others'. What is left is
+the compiler's and the dependencies', which were not measured apart.
+
+### Tests
+
+- `tests/hostile.tcyr`: what the audit found. For each repair a test here, in `scope.tcyr` or in
+  `heteronym.tcyr` fails when the repair is taken out, but for the order on aarch64, which no test on
+  x86_64 can show.
+- `tests/scope.tcyr`: the kept tables after a scope and after `alloc_reset`, with and without a thread
+  started before, and the caller's own scopes left open.
+- `tests/rules.tcyr` and `tests/normalize.tcyr` expect U+FFFD for a character cut short, where they had
+  its bytes, and that a refused buffer ends the process, where they had the text cut short.
+- The checks that a conversion keeps nothing on the default heap count with `alloc_scope_used`: since
+  cyrius 6.7.19 that heap can grow its newest block in place, so a difference of its fill no longer
+  measures an allocation.
+- **The fuzz harness runs in CI**, about a minute, and tries more: digit strings of up to 4,000, SSML
+  nested to its limit and past it, bad UTF-8 at the edges of words, refused allocations and speech. It
+  fails when a byte of text gives more than 12 events or takes more than 4 KB, and when an engine says a
+  sentence at the end otherwise than at the start; it does not measure time, which `tests/hostile.tcyr`
+  does. It keeps one engine per language, where it built an English one for every case.
+
+### Documentation
+
+- `docs/guides/prosody-control.md` shows the Cyrius functions; it had the Rust crate's.
+- `CONTRIBUTING.md` described the Rust crate, and `SECURITY.md` supported 0.1.x.
+- The README has a section [Text from outside](README.md#text-from-outside): what a byte of text can
+  cost, and what a program must limit. `SECURITY.md` says what counts as a vulnerability.
+
 ## [3.2.0] — 2026-11-17
 
 **Dictionary stress.** shabdakosh 3.2.0 keeps CMUdict's stress digits, and a dictionary word now

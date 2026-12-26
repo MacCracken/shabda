@@ -5,7 +5,7 @@ description = "shabda — grapheme-to-phoneme (G2P) conversion for AGNOS text-to
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/shabda"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
@@ -29,40 +29,41 @@ modules = [
 
 # stdlib grows as modules arrive. Mirrors the shabdakosh reference port's proven
 # set. sakshi = packed-i64 errors. math/ganita = f64 prosody/rate scaling. tagged =
-# Option/Result-shaped returns. fnptr = the convert_streaming callback. hashmap +
-# bayan are transitive folds required by the svara dist bundle (svara.deps); slice +
-# result by varna's, callback by hisab's/naad's. NOTE:
+# Option/Result-shaped returns. fnptr = the convert_streaming callback. unicode = the
+# general categories, the Alphabetic property and the case mappings. freelist = the heap
+# for the tables kept for the process, and svara's scratch. Transitive folds: bayan,
+# which needs slice, is required by the svara dist bundle (svara.deps), hashmap + result
+# by varna's, callback by hisab's/naad's. NOTE:
 # hisab/goonj/naad are NOT stdlib — they are svara's git deps, auto-vendored by
 # `cyrius deps` via svara's manifest and `include`d in src/main.cyr.
 [deps]
-stdlib = ["syscalls", "string", "alloc", "str", "fmt", "vec", "io", "args", "assert", "fnptr", "atomic", "sakshi", "math", "ganita", "tagged", "hashmap", "bayan", "mmap", "bench", "slice", "result", "callback", "unicode", "thread"]
+stdlib = ["syscalls", "string", "alloc", "str", "fmt", "vec", "io", "args", "assert", "fnptr", "atomic", "sakshi", "math", "ganita", "tagged", "hashmap", "bayan", "mmap", "bench", "slice", "result", "callback", "unicode", "freelist", "thread"]
 
 # shabdakosh — the pronunciation dictionary (shbdk_* symbols). Re-exported by the
 # Rust crate as shabda::arpabet and shabda::dictionary; shabda calls shbdk_arpabet_*
 # / shbdk_dict_* directly. Consumed by engine.cyr (dict lookup), heteronym.cyr
 # (Pronunciation), error.cyr (SHBDK_ERR_* codes for the From<ShabdakoshError> map).
-# Its dist bundle needs svara + varna in scope. git+tag only — a `path` makes the tag
-# inert. `optional` is a toolchain workaround — see ADR-0001.
+# Its dist bundle needs svara + varna in scope. git+tag only: with a `path` beside them,
+# CYRIUS_LOCAL=1 builds the sibling checkout instead of the tag.
 [deps.shabdakosh]
 git = "https://github.com/MacCracken/shabdakosh.git"
-tag = "3.2.0"
+tag = "3.3.0"
 modules = ["dist/shabdakosh.cyr"]
-optional = true
 
 # svara — SVARA_PH_* phoneme identities (the PhonemeEvent-compat contract),
 # phoneme class/duration, Stress, IntonationPattern, and the sequence/voice/render
-# surface for speak(). Its dist bundle needs the hashmap + bayan folds (svara.deps).
+# surface for speak(). Its dist bundle needs the freelist + bayan folds (svara.deps).
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.14.0"
+tag = "3.15.0"
 modules = ["dist/svara.cyr"]
 
 # varna — phoneme inventories (phoneme_english/spanish/german/hindi/
 # classical_arabic/sanskrit + phoneme_has/phoneme_ipa), phonotactics, and script
 # detection (script_by_code). Consumed by validate.cyr and engine::detect_language.
-# Symbols are bare module-prefixed (phoneme_*/script_*/phonotactics_*). No .deps
-# sidecar — self-contained on alloc/string/vec (already declared).
+# Symbols are bare module-prefixed (phoneme_*/script_*/phonotactics_*). Its dist bundle
+# needs the result + hashmap folds (varna.deps).
 [deps.varna]
 git = "https://github.com/MacCracken/varna.git"
-tag = "2.6.0"
+tag = "2.7.0"
 modules = ["dist/varna.cyr"]

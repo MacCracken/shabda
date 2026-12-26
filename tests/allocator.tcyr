@@ -14,7 +14,7 @@
 # result with one computed alone first. Each worker counts its own mismatches, and
 # every reference is built before any thread starts.
 #
-# `thread` is declared in cyrius.cyml for this suite only.
+# `thread` is declared in cyrius.cyml for the tests only: this suite, scope and hostile.
 
 include "lib/hisab.cyr"
 include "lib/goonj.cyr"

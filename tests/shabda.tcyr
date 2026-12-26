@@ -88,11 +88,12 @@ var empty_slot = alloc(8);
 assert_eq(shabda_is_err(shabda_convert(g_empty, "", empty_slot)), 1, "empty input errors");
 
 # ================================================================
-# 3.0.3 — cross-module invariant: the two UTF-8 decoders must agree
+# 3.0.3 — cross-module invariant: a word read whole and one step at a time must agree
 # ================================================================
 test_group("3.0.3: decode_chars (rules) and utf8_next (normalize) agree");
-# THE INVARIANT: the crate's two UTF-8 decoders must agree byte for byte. They
-# disagreed before this fix — utf8_next stopped at the NUL, decode_chars ran past it.
+# THE INVARIANT: a word decoded whole, as the rules read it, and one step at a time, as
+# normalize does, gives the same code points. They were two decoders and disagreed before
+# this fix — utf8_next stopped at the NUL, decode_chars ran past it.
 fn _cps_via_utf8_next(w): i64 {
     var out = vec_new();
     var cpo = alloc(8);

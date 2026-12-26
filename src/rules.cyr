@@ -75,51 +75,18 @@ fn _shabda_decode_chars(word, lower): i64 {
 # _shabda_decode_chars, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_decode_chars_a(a, word, lower): i64 {
-    var out = vec_new_a(a);
-    var n = strlen(word);
-    var i = 0;
-    while (i < n) {
-        var b0 = load8(word + i);
-        var cp = 0;
-        var adv = 1;
-        # Every continuation byte is bounds-checked against `n`. A sequence whose
-        # lead byte promises more bytes than the string holds decodes as the lead
-        # byte alone and advances 1 — exactly what _shabda_utf8_next (normalize.cyr)
-        # does at its NUL guard, so the crate's two decoders agree. Without this the
-        # loads ran up to 3 bytes past the NUL terminator, reading whatever the bump
-        # allocator held there and turning it into phonemes.
-        if (b0 < 0x80) {
-            cp = b0;
-        } elif (b0 < 0xE0) {
-            # 2-byte sequence
-            if (i + 1 >= n) { cp = b0; } else {
-                var b1 = load8(word + i + 1);
-                cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
-                adv = 2;
-            }
-        } elif (b0 < 0xF0) {
-            # 3-byte sequence (Devanagari, Arabic presentation etc.)
-            if (i + 2 >= n) { cp = b0; } else {
-                var b1b = load8(word + i + 1);
-                var b2b = load8(word + i + 2);
-                cp = ((b0 & 0x0F) << 12) | ((b1b & 0x3F) << 6) | (b2b & 0x3F);
-                adv = 3;
-            }
-        } else {
-            # 4-byte sequence
-            if (i + 3 >= n) { cp = b0; } else {
-                var b1c = load8(word + i + 1);
-                var b2c = load8(word + i + 2);
-                var b3c = load8(word + i + 3);
-                cp = ((b0 & 0x07) << 18) | ((b1c & 0x3F) << 12) | ((b2c & 0x3F) << 6) | (b3c & 0x3F);
-                adv = 4;
-            }
-        }
+    var out = _shabda_vec_cap_a(a, strlen(word));
+    var p = word;
+    var slot[8];
+    var adv = _shabda_utf8_next(p, &slot);
+    while (adv > 0) {
+        var cp = load64(&slot);
         if (lower != 0) {
             cp = _shabda_ascii_lower(cp);
         }
         _shabda_vec_push_a(a, out, cp);
-        i = i + adv;
+        p = p + adv;
+        adv = _shabda_utf8_next(p, &slot);
     }
     return out;
 }
@@ -169,8 +136,9 @@ fn _shabda_cp_at(chars, idx): i64 {
 # is /ʌ/, IY is /iː/), so the rules and the dictionary never disagree on a symbol;
 # tests/engine.tcyr checks every symbol against shbdk_arpabet_to_phoneme_with_stress.
 #
-# The table is built once per process on the default heap, like the heteronym rules,
-# and shabda_g2p_new builds it, so a conversion through an Allocator never builds it.
+# The table is built once per process on the freelist heap (see "Tables kept for the
+# process" in error.cyr), like the heteronym rules, and shabda_g2p_new builds it, so a
+# conversion through an Allocator never builds it.
 # ================================================================
 
 var _SHABDA_EN_RULES = 0;
@@ -241,9 +209,9 @@ fn _shabda_en_arpabet(s, len): i64 {
     return 0 - 1;
 }
 
-# Space-separated ARPABET -> vec of svara ordinals (default heap; the table only).
-fn _shabda_en_phonemes(spec): i64 {
-    var v = vec_new();
+# Space-separated ARPABET -> vec of svara ordinals, drawn from Allocator `a`.
+fn _shabda_en_phonemes_a(a, spec): i64 {
+    var v = _shabda_vec_new_a(a);
     var n = strlen(spec);
     var i = 0;
     while (i < n) {
@@ -252,7 +220,7 @@ fn _shabda_en_phonemes(spec): i64 {
         while (j < n && load8(spec + j) != 32) { j = j + 1; }
         if (j > i) {
             var ph = _shabda_en_arpabet(spec + i, j - i);
-            if (ph >= 0) { vec_push(v, ph); }
+            if (ph >= 0) { _shabda_vec_push_a(a, v, ph); }
         }
         i = j;
     }
@@ -266,30 +234,54 @@ fn _shabda_en_bucket(c): i64 {
     return 0 - 1;
 }
 
-# Append one rule to the bucket of its first MATCH letter.
+# Append one rule to the bucket of its first MATCH letter. The table's memory is kept for
+# the process, so it comes from the freelist heap whatever the caller's allocator is.
 fn _shabda_en_r(tab, left, spell, right, spec): i64 {
-    var r = alloc(SHABDA_EN_SIZE);
+    var a = fl_allocator();
+    var r = _shabda_alloc_a(a, SHABDA_EN_SIZE);
     store64(r + SHABDA_EN_LEFT, left);
     store64(r + SHABDA_EN_MATCH, spell);
     store64(r + SHABDA_EN_RIGHT, right);
-    store64(r + SHABDA_EN_PH, _shabda_en_phonemes(spec));
+    store64(r + SHABDA_EN_PH, _shabda_en_phonemes_a(a, spec));
     store64(r + SHABDA_EN_MLEN, strlen(spell));
-    vec_push(vec_get(tab, _shabda_en_bucket(load8(spell))), r);
+    _shabda_vec_push_a(a, vec_get(tab, _shabda_en_bucket(load8(spell))), r);
     return 0;
 }
 
-# The rule table, built on first use (on the default heap) and kept.
+# The rule table: 27 vecs of rules, one per bucket, then the stress lists at the indices
+# below. Built on first use and kept for the process. The pointer is stored with release and
+# read with acquire, so a thread that finds it finds the whole table behind it on aarch64
+# too; two threads that both find none each build one, and either serves.
 fn _shabda_en_rules_table(): i64 {
-    if (_SHABDA_EN_RULES != 0) { return _SHABDA_EN_RULES; }
-    var tab = vec_new();
+    var t = atomic_load_acquire(&_SHABDA_EN_RULES);
+    if (t == 0) {
+        t = _shabda_en_rules_build();
+        atomic_store_release(&_SHABDA_EN_RULES, t);
+    }
+    return t;
+}
+
+var _SHABDA_EN_SUF_LAST = 27;
+var _SHABDA_EN_SUF_ANTE = 28;
+var _SHABDA_EN_SUF_PEN = 29;
+var _SHABDA_EN_PREFIXES = 30;
+
+fn _shabda_en_rules_build(): i64 {
+    var a = fl_allocator();
+    var tab = _shabda_vec_new_a(a);
     var k = 0;
-    while (k < 27) { vec_push(tab, vec_new()); k = k + 1; }
+    while (k < 27) { _shabda_vec_push_a(a, tab, _shabda_vec_new_a(a)); k = k + 1; }
     _shabda_en_rules_a_e(tab);
     _shabda_en_rules_f_n(tab);
     _shabda_en_rules_o_s(tab);
     _shabda_en_rules_t_z(tab);
-    _shabda_en_stress_lists();
-    _SHABDA_EN_RULES = tab;
+    # _SHABDA_EN_SUF_LAST .. _SHABDA_EN_PREFIXES, in that order
+    _shabda_vec_push_a(a, tab, _shabda_words_a(a, "ee eer ese ique oon ette esque aire ade"));
+    _shabda_vec_push_a(a, tab, _shabda_words_a(a, "ity ify ible ical graphy logy ometer inal itive ative"));
+    _shabda_vec_push_a(a, tab, _shabda_words_a(a,
+        "tion sion cian tian ic ical ically ial ian ious eous ual uous ient ience itis osis"));
+    _shabda_vec_push_a(a, tab, _shabda_words_a(a,
+        "a be de re pre con com ex in dis mis ob sub per pro sus e en em ad ac ap as at af al an ar im un for fore"));
     return tab;
 }
 
@@ -347,8 +339,38 @@ fn _shabda_en_is_at1(c): i64 {
     return 0;
 }
 
+# The runs of vowels and of consonants in `chars`: for its letter i, the index of the first
+# letter of the run it stands in at runs + 16 * i, and the index after the last one 8 bytes
+# on. Meaningless where i is no letter.
+#
+# '#' and ':' each take a whole run, for every rule tried at every letter. Through 3.2.0
+# they walked it each time, so a word that was one long run took time with the square of its
+# length: 4,096 times "y" took about a second, 16,384 times more than ten.
+#must_use
+fn _shabda_en_runs_a(a, chars): i64 {
+    var n = vec_len(chars);
+    var runs = _shabda_alloc_a(a, n * 16);
+    var i = 0;
+    while (i < n) {
+        var vowel = _shabda_en_is_vowel(_shabda_en_ch(chars, i));
+        var cons = _shabda_en_is_cons(_shabda_en_ch(chars, i));
+        var e = i + 1;
+        while (e < n && _shabda_en_is_vowel(_shabda_en_ch(chars, e)) == vowel
+          && _shabda_en_is_cons(_shabda_en_ch(chars, e)) == cons) { e = e + 1; }
+        var k = i;
+        while (k < e) {
+            store64(runs + k * 16, i);
+            store64(runs + k * 16 + 8, e);
+            k = k + 1;
+        }
+        i = e;
+    }
+    return runs;
+}
+
 # LEFT context `pat` against the letters before `pos`, read right to left. 1 or 0.
-fn _shabda_en_left_ok(chars, pos, pat): i64 {
+# `runs` is _shabda_en_runs_a's, for '#' and ':'.
+fn _shabda_en_left_ok(chars, runs, pos, pat): i64 {
     var t = pos - 1;
     var k = strlen(pat) - 1;
     while (k >= 0) {
@@ -356,10 +378,9 @@ fn _shabda_en_left_ok(chars, pos, pat): i64 {
         var c = _shabda_en_ch(chars, t);
         if (p == 35) {                                       # '#'
             if (_shabda_en_is_vowel(c) == 0) { return 0; }
-            t = t - 1;
-            while (_shabda_en_is_vowel(_shabda_en_ch(chars, t)) == 1) { t = t - 1; }
+            t = load64(runs + t * 16) - 1;
         } elif (p == 58) {                                   # ':'
-            while (_shabda_en_is_cons(_shabda_en_ch(chars, t)) == 1) { t = t - 1; }
+            if (_shabda_en_is_cons(c) == 1) { t = load64(runs + t * 16) - 1; }
         } elif (p == 94) {                                   # '^'
             if (_shabda_en_is_cons(c) == 0) { return 0; }
             t = t - 1;
@@ -395,7 +416,7 @@ fn _shabda_en_left_ok(chars, pos, pat): i64 {
 }
 
 # RIGHT context `pat` against the letters from `pos` on, read left to right. 1 or 0.
-fn _shabda_en_right_ok(chars, pos, pat): i64 {
+fn _shabda_en_right_ok(chars, runs, pos, pat): i64 {
     var t = pos;
     var n = strlen(pat);
     var k = 0;
@@ -404,10 +425,9 @@ fn _shabda_en_right_ok(chars, pos, pat): i64 {
         var c = _shabda_en_ch(chars, t);
         if (p == 35) {
             if (_shabda_en_is_vowel(c) == 0) { return 0; }
-            t = t + 1;
-            while (_shabda_en_is_vowel(_shabda_en_ch(chars, t)) == 1) { t = t + 1; }
+            t = load64(runs + t * 16 + 8);
         } elif (p == 58) {
-            while (_shabda_en_is_cons(_shabda_en_ch(chars, t)) == 1) { t = t + 1; }
+            if (_shabda_en_is_cons(c) == 1) { t = load64(runs + t * 16 + 8); }
         } elif (p == 94) {
             if (_shabda_en_is_cons(c) == 0) { return 0; }
             t = t + 1;
@@ -454,7 +474,7 @@ fn _shabda_en_right_ok(chars, pos, pat): i64 {
 }
 
 # 1 if rule `r`'s MATCH spells the letters at `pos` and both contexts fit.
-fn _shabda_en_fits(chars, pos, r): i64 {
+fn _shabda_en_fits(chars, runs, pos, r): i64 {
     var m = load64(r + SHABDA_EN_MATCH);
     var ml = load64(r + SHABDA_EN_MLEN);
     var k = 0;
@@ -462,23 +482,24 @@ fn _shabda_en_fits(chars, pos, r): i64 {
         if (_shabda_en_ch(chars, pos + k) != load8(m + k)) { return 0; }
         k = k + 1;
     }
-    if (_shabda_en_left_ok(chars, pos, load64(r + SHABDA_EN_LEFT)) == 0) { return 0; }
-    if (_shabda_en_right_ok(chars, pos + ml, load64(r + SHABDA_EN_RIGHT)) == 0) { return 0; }
+    if (_shabda_en_left_ok(chars, runs, pos, load64(r + SHABDA_EN_LEFT)) == 0) { return 0; }
+    if (_shabda_en_right_ok(chars, runs, pos + ml, load64(r + SHABDA_EN_RIGHT)) == 0) { return 0; }
     return 1;
 }
 
 # Public English engine. Returns a fresh vec of svara phoneme ordinals.
 #must_use
 fn shabda_english_rules(word): i64 {
-    return _shabda_english_rules_a(default_alloc(), word);
+    return _shabda_english_rules_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_english_rules, with every allocation drawn from Allocator `a`. The rule table
-# itself is the process's, built on the default heap (shabda_g2p_new builds it first).
+# itself is kept for the process, not in `a` (shabda_g2p_new builds it first).
 #must_use
 fn _shabda_english_rules_a(a, word): i64 {
     var chars = _shabda_word_chars_a(a, word);
-    var out = vec_new_a(a);
+    var runs = _shabda_en_runs_a(a, chars);
+    var out = _shabda_vec_new_a(a);
     var tab = _shabda_en_rules_table();
     var n = vec_len(chars);
     var i = 0;
@@ -497,7 +518,7 @@ fn _shabda_english_rules_a(a, word): i64 {
         var k = 0;
         while (k < nr) {
             var r = vec_get(rules, k);
-            if (_shabda_en_fits(chars, i, r) == 1) {
+            if (_shabda_en_fits(chars, runs, i, r) == 1) {
                 var ph = load64(r + SHABDA_EN_PH);
                 var q = 0;
                 while (q < vec_len(ph)) { _shabda_vec_push_a(a, out, vec_get(ph, q)); q = q + 1; }
@@ -509,7 +530,7 @@ fn _shabda_english_rules_a(a, word): i64 {
         i = i + step;
     }
     _shabda_en_ed_voicing(chars, out);
-    _shabda_en_reduce(chars, out);
+    _shabda_en_reduce(chars, out, tab);
     return out;
 }
 
@@ -581,44 +602,13 @@ fn _shabda_en_unstressed_prefix(chars, pre): i64 {
     return 1;
 }
 
-fn _shabda_en_any_suffix(chars, list, count): i64 {
+# 1 if `chars` ends in one of the words of vec `list`.
+fn _shabda_en_any_suffix(chars, list): i64 {
     var k = 0;
-    while (k < count) {
-        if (_shabda_en_ends(chars, load64(list + k * 8)) == 1) { return 1; }
+    while (k < vec_len(list)) {
+        if (_shabda_en_ends(chars, vec_get(list, k)) == 1) { return 1; }
         k = k + 1;
     }
-    return 0;
-}
-
-var _SHABDA_EN_SUF_LAST = 0;
-var _SHABDA_EN_SUF_ANTE = 0;
-var _SHABDA_EN_SUF_PEN = 0;
-var _SHABDA_EN_PREFIXES = 0;
-var _SHABDA_EN_PREFIXES2 = 0;
-
-# A list of 17 cstring pointers, built once on the default heap ("" fills the tail).
-fn _shabda_en_list(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16): i64 {
-    var l = alloc(17 * 8);
-    store64(l, a0); store64(l + 8, a1); store64(l + 16, a2); store64(l + 24, a3);
-    store64(l + 32, a4); store64(l + 40, a5); store64(l + 48, a6); store64(l + 56, a7);
-    store64(l + 64, a8); store64(l + 72, a9); store64(l + 80, a10); store64(l + 88, a11);
-    store64(l + 96, a12); store64(l + 104, a13); store64(l + 112, a14); store64(l + 120, a15);
-    store64(l + 128, a16);
-    return l;
-}
-
-fn _shabda_en_stress_lists(): i64 {
-    if (_SHABDA_EN_SUF_LAST != 0) { return 0; }
-    _SHABDA_EN_SUF_ANTE = _shabda_en_list("ity", "ify", "ible", "ical", "graphy", "logy", "ometer",
-      "inal", "itive", "ative", "", "", "", "", "", "", "");
-    _SHABDA_EN_SUF_PEN = _shabda_en_list("tion", "sion", "cian", "tian", "ic", "ical", "ically", "ial",
-      "ian", "ious", "eous", "ual", "uous", "ient", "ience", "itis", "osis");
-    _SHABDA_EN_PREFIXES = _shabda_en_list("a", "be", "de", "re", "pre", "con", "com", "ex", "in", "dis",
-      "mis", "ob", "sub", "per", "pro", "sus", "e");
-    _SHABDA_EN_PREFIXES2 = _shabda_en_list("en", "em", "ad", "ac", "ap", "as", "at", "af", "al", "an",
-      "ar", "im", "un", "for", "fore", "", "");
-    _SHABDA_EN_SUF_LAST = _shabda_en_list("ee", "eer", "ese", "ique", "oon", "ette", "esque", "aire",
-      "ade", "", "", "", "", "", "", "", "");
     return 0;
 }
 
@@ -640,21 +630,18 @@ fn _shabda_en_reducible(ph): i64 {
     return 0;
 }
 
-# The predicted primary-stress syllable (0-based) of an `n`-syllable word.
-fn _shabda_en_stress_index(chars, out, n): i64 {
+# The predicted primary-stress syllable (0-based) of an `n`-syllable word. `tab` is the rule
+# table, which holds the suffix and prefix lists.
+fn _shabda_en_stress_index(chars, out, n, tab): i64 {
     if (n <= 1) { return 0; }
-    if (_shabda_en_any_suffix(chars, _SHABDA_EN_SUF_LAST, 9) == 1) { return n - 1; }
-    if (n >= 3 && _shabda_en_any_suffix(chars, _SHABDA_EN_SUF_ANTE, 10) == 1) { return n - 3; }
-    if (_shabda_en_any_suffix(chars, _SHABDA_EN_SUF_PEN, 17) == 1) { return n - 2; }
+    if (_shabda_en_any_suffix(chars, vec_get(tab, _SHABDA_EN_SUF_LAST)) == 1) { return n - 1; }
+    if (n >= 3 && _shabda_en_any_suffix(chars, vec_get(tab, _SHABDA_EN_SUF_ANTE)) == 1) { return n - 3; }
+    if (_shabda_en_any_suffix(chars, vec_get(tab, _SHABDA_EN_SUF_PEN)) == 1) { return n - 2; }
     if (n == 2) {
+        var prefixes = vec_get(tab, _SHABDA_EN_PREFIXES);
         var k = 0;
-        while (k < 17) {
-            if (_shabda_en_unstressed_prefix(chars, load64(_SHABDA_EN_PREFIXES + k * 8)) == 1) { return 1; }
-            k = k + 1;
-        }
-        k = 0;
-        while (k < 15) {
-            if (_shabda_en_unstressed_prefix(chars, load64(_SHABDA_EN_PREFIXES2 + k * 8)) == 1) { return 1; }
+        while (k < vec_len(prefixes)) {
+            if (_shabda_en_unstressed_prefix(chars, vec_get(prefixes, k)) == 1) { return 1; }
             k = k + 1;
         }
         return 0;
@@ -672,8 +659,7 @@ fn _shabda_en_stress_index(chars, out, n): i64 {
 }
 
 # Reduce the unstressed full vowels of `out` (in place) to schwa.
-fn _shabda_en_reduce(chars, out): i64 {
-    _shabda_en_stress_lists();
+fn _shabda_en_reduce(chars, out, tab): i64 {
     var n = 0;
     var i = 0;
     while (i < vec_len(out)) {
@@ -681,7 +667,7 @@ fn _shabda_en_reduce(chars, out): i64 {
         i = i + 1;
     }
     if (n <= 1) { return 0; }
-    var s = _shabda_en_stress_index(chars, out, n);
+    var s = _shabda_en_stress_index(chars, out, n, tab);
     var k = 0;
     i = 0;
     while (i < vec_len(out)) {
@@ -694,15 +680,20 @@ fn _shabda_en_reduce(chars, out): i64 {
     }
     # A schwa, r and a vowel after a first syllable is CMUdict's ER0 + vowel ("memory",
     # "accessory"): the r is the vowel's colouring, not a consonant of its own.
+    # The phonemes kept are moved down in one pass (w is the next free place): taking out each
+    # r by itself moved the rest of the word every time.
+    var w = 1;
     i = 1;
-    while (i + 2 < vec_len(out)) {
-        if (vec_get(out, i) == SVARA_PH_VOWEL_SCHWA && vec_get(out, i + 1) == SVARA_PH_APPROX_R
-          && _shabda_en_is_nucleus(vec_get(out, i + 2)) == 1) {
-            vec_set(out, i, SVARA_PH_VOWEL_BIRD);
-            vec_remove(out, i + 1);
+    while (i < vec_len(out)) {
+        var kept = vec_get(out, i);
+        if (kept == SVARA_PH_VOWEL_SCHWA && i + 2 < vec_len(out) && vec_get(out, i + 1) == SVARA_PH_APPROX_R) {
+            if (_shabda_en_is_nucleus(vec_get(out, i + 2)) == 1) { kept = SVARA_PH_VOWEL_BIRD; i = i + 1; }
         }
+        vec_set(out, w, kept);
+        w = w + 1;
         i = i + 1;
     }
+    vec_truncate(out, w);
     # A medial /ɪ/ after a full vowel is unstressed and reduces too ("accident", "ability").
     n = 0;
     i = 0;
@@ -1291,7 +1282,7 @@ fn _shabda_spanish_match_a(a, chars, pos, out): i64 {
 # Public Spanish engine. Ports spanish_rules().
 #must_use
 fn shabda_spanish_rules(word): i64 {
-    return _shabda_spanish_rules_a(default_alloc(), word);
+    return _shabda_spanish_rules_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_spanish_rules, with every allocation drawn from Allocator `a`.
@@ -1299,9 +1290,9 @@ fn shabda_spanish_rules(word): i64 {
 fn _shabda_spanish_rules_a(a, word): i64 {
     var chars = _shabda_word_chars_a(a, word);
     if (vec_len(chars) == 0) {
-        return vec_new_a(a);
+        return _shabda_vec_new_a(a);
     }
-    var phonemes = vec_new_a(a);
+    var phonemes = _shabda_vec_new_a(a);
     var i = 0;
     var n = vec_len(chars);
     while (i < n) {
@@ -1513,14 +1504,18 @@ fn _shabda_de_prefix(chars, nuc, nl): i64 {
     return 0;
 }
 
-# Index of the nucleus that starts at `pos`, or -1.
+# Index of the nucleus that starts at `pos`, or -1. The nuclei stand in the word's order, so
+# this halves the list: it is asked at every e and i, and through 3.2.0 it read the list from
+# its start each time.
 #must_use
 fn _shabda_de_nucleus_index(nuc, pos): i64 {
-    var k = 0;
-    while (k < vec_len(nuc)) {
-        if (vec_get(nuc, k) == pos) { return k; }
-        k = k + 1;
+    var lo = 0;
+    var hi = vec_len(nuc);
+    while (lo < hi) {
+        var mid = (lo + hi) / 2;
+        if (vec_get(nuc, mid) < pos) { lo = mid + 1; } else { hi = mid; }
     }
+    if (lo < vec_len(nuc) && vec_get(nuc, lo) == pos) { return lo; }
     return (0 - 1);
 }
 
@@ -1919,7 +1914,7 @@ fn _shabda_german_match_a(a, ctx, pos, out): i64 {
 # Public German engine. Ports german_rules().
 #must_use
 fn shabda_german_rules(word): i64 {
-    return _shabda_german_rules_a(default_alloc(), word);
+    return _shabda_german_rules_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_german_rules, with every allocation drawn from Allocator `a`.
@@ -1927,17 +1922,17 @@ fn shabda_german_rules(word): i64 {
 fn _shabda_german_rules_a(a, word): i64 {
     var chars = _shabda_word_chars_a(a, word);
     if (vec_len(chars) == 0) {
-        return vec_new_a(a);
+        return _shabda_vec_new_a(a);
     }
-    var nuc = vec_new_a(a);
-    var nl = vec_new_a(a);
+    var nuc = _shabda_vec_new_a(a);
+    var nl = _shabda_vec_new_a(a);
     _shabda_de_scan_a(a, chars, nuc, nl);
-    var ctx = alloc_via(a, 32);
+    var ctx = _shabda_alloc_a(a, 32);
     store64(ctx, chars);
     store64(ctx + 8, nuc);
     store64(ctx + 16, nl);
     store64(ctx + 24, _shabda_de_prefix(chars, nuc, nl));
-    var phonemes = vec_new_a(a);
+    var phonemes = _shabda_vec_new_a(a);
     var i = 0;
     var n = vec_len(chars);
     while (i < n) {
@@ -2239,7 +2234,7 @@ fn _shabda_hindi_consonant_at(ph, j): i64 {
 #      and both schwas of əɦə are (शहर /ʃɛɦɛr/).
 fn _shabda_hindi_schwa_a(a, ph): i64 {
     var n = vec_len(ph);
-    var keep = alloc_via(a, n * 8 + 8);
+    var keep = _shabda_alloc_a(a, n * 8);
     var k = 0;
     while (k < n) { store64(keep + k * 8, 1); k = k + 1; }
 
@@ -2266,7 +2261,7 @@ fn _shabda_hindi_schwa_a(a, ph): i64 {
         k = k - 1;
     }
 
-    var out = vec_new_a(a);
+    var out = _shabda_vec_new_a(a);
     k = 0;
     while (k < n) {
         if (load64(keep + k * 8) == 1) {
@@ -2293,7 +2288,7 @@ fn _shabda_hindi_schwa_a(a, ph): i64 {
 # Public Hindi engine. Ports hindi_rules().
 #must_use
 fn shabda_hindi_rules(word): i64 {
-    return _shabda_hindi_rules_a(default_alloc(), word);
+    return _shabda_hindi_rules_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_hindi_rules, with every allocation drawn from Allocator `a`.
@@ -2301,9 +2296,9 @@ fn shabda_hindi_rules(word): i64 {
 fn _shabda_hindi_rules_a(a, word): i64 {
     var chars = _shabda_decode_chars_a(a, word, 0);
     if (vec_len(chars) == 0) {
-        return vec_new_a(a);
+        return _shabda_vec_new_a(a);
     }
-    var phonemes = vec_new_a(a);
+    var phonemes = _shabda_vec_new_a(a);
     var i = 0;
     var n = vec_len(chars);
     while (i < n) {
@@ -2480,7 +2475,7 @@ fn _shabda_sanskrit_latin_a(a, out, chars, i): i64 {
 # Public Sanskrit engine. Ports sanskrit_rules().
 #must_use
 fn shabda_sanskrit_rules(word): i64 {
-    return _shabda_sanskrit_rules_a(default_alloc(), word);
+    return _shabda_sanskrit_rules_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_sanskrit_rules, with every allocation drawn from Allocator `a`.
@@ -2488,9 +2483,9 @@ fn shabda_sanskrit_rules(word): i64 {
 fn _shabda_sanskrit_rules_a(a, word): i64 {
     var chars = _shabda_decode_chars_a(a, word, 0);
     if (vec_len(chars) == 0) {
-        return vec_new_a(a);
+        return _shabda_vec_new_a(a);
     }
-    var phonemes = vec_new_a(a);
+    var phonemes = _shabda_vec_new_a(a);
     var i = 0;
     var n = vec_len(chars);
     while (i < n) {
@@ -2575,7 +2570,7 @@ fn _shabda_arabic_at(cls, k): i64 {
 # Quranic annotation marks are dropped.
 #must_use
 fn _shabda_arabic_clusters_a(a, chars): i64 {
-    var cls = vec_new_a(a);
+    var cls = _shabda_vec_new_a(a);
     var n = vec_len(chars);
     var i = 0;
     while (i < n) {
@@ -2836,7 +2831,7 @@ fn _shabda_arabic_is_consonant_letter(b): i64 {
 # Public Arabic engine. Ports arabic_rules().
 #must_use
 fn shabda_arabic_rules(word): i64 {
-    return _shabda_arabic_rules_a(default_alloc(), word);
+    return _shabda_arabic_rules_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_arabic_rules, with every allocation drawn from Allocator `a`.
@@ -2844,10 +2839,10 @@ fn shabda_arabic_rules(word): i64 {
 fn _shabda_arabic_rules_a(a, word): i64 {
     var chars = _shabda_decode_chars_a(a, word, 0);
     if (vec_len(chars) == 0) {
-        return vec_new_a(a);
+        return _shabda_vec_new_a(a);
     }
     var cls = _shabda_arabic_clusters_a(a, chars);
-    var phonemes = vec_new_a(a);
+    var phonemes = _shabda_vec_new_a(a);
     var m = vec_len(cls);
     var gem = 0;            # the article's ل assimilated: double the next consonant
     var k = 0;

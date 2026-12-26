@@ -89,21 +89,20 @@ assert_streq(shabda_phoneme_to_ipa(SVARA_PH_GLOTTAL_STOP), "ʔ", "GlottalStop ->
 assert_streq(shabda_phoneme_to_ipa(SVARA_PH_TAP_FLAP), "ɾ", "TapFlap -> ɾ");
 
 # ================================================================
-# inventory_gaps_are_documented — every gap phoneme returns 0 (Rust None) from
-# the English table.
-test_group("inventory gaps return None (0)");
-var gaps = shabda_varna_inventory_gaps();
-assert_eq(vec_len(gaps), 4, "4 gaps");
-var gi = 0;
-while (gi < vec_len(gaps)) {
-    assert_eq(shabda_phoneme_to_ipa(vec_get(gaps, gi)), 0, "gap phoneme -> None");
-    gi = gi + 1;
-}
-# The exact gap identities (order matches the Rust const array).
-assert_eq(vec_get(gaps, 0), SVARA_PH_DIPH_AI, "gap0 = DiphAI");
-assert_eq(vec_get(gaps, 1), SVARA_PH_DIPH_AU, "gap1 = DiphAU");
-assert_eq(vec_get(gaps, 2), SVARA_PH_DIPH_OI, "gap2 = DiphOI");
-assert_eq(vec_get(gaps, 3), SVARA_PH_VOWEL_BIRD, "gap3 = VowelBird");
+# inventory_gaps_are_documented — the Rust listed four English phonemes that varna's
+# inventory lacked and gave them no IPA. varna 2.7.0 has all four, so none is left.
+test_group("varna's English inventory has no gaps");
+assert_eq(vec_len(shabda_varna_inventory_gaps()), 0, "no gaps");
+assert_streq(shabda_phoneme_to_ipa(SVARA_PH_DIPH_AI), "aɪ", "PRICE -> aɪ");
+assert_streq(shabda_phoneme_to_ipa(SVARA_PH_DIPH_AU), "aʊ", "MOUTH -> aʊ");
+assert_streq(shabda_phoneme_to_ipa(SVARA_PH_DIPH_OI), "ɔɪ", "CHOICE -> ɔɪ");
+assert_streq(shabda_phoneme_to_ipa(SVARA_PH_VOWEL_BIRD), "ɝ", "NURSE -> ɝ");
+_check_in(eng, SVARA_PH_DIPH_AI, "aɪ in inv");
+_check_in(eng, SVARA_PH_DIPH_AU, "aʊ in inv");
+_check_in(eng, SVARA_PH_DIPH_OI, "ɔɪ in inv");
+_check_in(eng, SVARA_PH_VOWEL_BIRD, "ɝ in inv");
+var price_es = shabda_validate_phonemes(_vk1(SVARA_PH_DIPH_AI), shabda_inventory_for(SHABDA_LANG_SPANISH));
+assert_eq(vec_len(price_es), 1, "aɪ against Spanish's inventory is reported");
 
 # ================================================================
 # silence_is_skipped_in_validation — [Silence] validates as empty (no invalid).
@@ -245,7 +244,7 @@ while (hsa_i < vec_len(hsa_hi_ok)) {
 }
 assert_eq(_hsa_in(SHABDA_LANG_HINDI, SVARA_PH_VOWEL_OPEN_E), 1, "Hindi ऐ ɛː");
 assert_eq(_hsa_in(SHABDA_LANG_HINDI, SVARA_PH_VOWEL_OPEN_O), 1, "Hindi औ ɔː");
-# varna 2.6.0's Hindi has no /aː/ and no /ɽ/, and its Sanskrit no /h/ (the visarga).
+# varna's Hindi has no /aː/ and no /ɽ/, and its Sanskrit no /h/ (the visarga), 2.7.0 included.
 assert_eq(_hsa_in(SHABDA_LANG_HINDI, SVARA_PH_VOWEL_OPEN_A), 0, "varna's Hindi lacks aː (reported)");
 assert_eq(_hsa_in(SHABDA_LANG_HINDI, SVARA_PH_FLAP_RETRO), 0, "varna's Hindi lacks ɽ (reported)");
 assert_eq(_hsa_in(SHABDA_LANG_SANSKRIT, SVARA_PH_FRIC_H), 0, "varna's Sanskrit lacks h (reported)");
@@ -340,6 +339,41 @@ var coda_of = _vk7(
 var co = shabda_validate_phonotactics(coda_of, SHABDA_LANG_ENGLISH);
 assert_eq(vec_len(co), 1, "coda overflow -> 1 violation");
 assert_streq(vec_get(co, 0), "consonant cluster too long for coda: tttttt", "coda overflow message");
+
+# ================================================================
+# Every vowel ends the run of consonants, and so does a silence (3.3.0). Through 3.2.0
+# the four vowels without an IPA symbol and a silence did not, and the consonants on
+# both sides were reported as one cluster.
+test_group("English phonotactics: what ends a consonant run");
+# How many violations an English word s t ɹ + `v` + v z has. "strives" with aɪ.
+fn _strivez(v): i64 {
+    var w = _vk6(SVARA_PH_FRIC_S, SVARA_PH_PLOSIVE_T, SVARA_PH_APPROX_R, v, SVARA_PH_FRIC_V, SVARA_PH_FRIC_Z);
+    return vec_len(shabda_validate_phonotactics(w, SHABDA_LANG_ENGLISH));
+}
+assert_eq(_strivez(SVARA_PH_DIPH_AI), 0, "strives: aɪ");
+assert_eq(_strivez(SVARA_PH_DIPH_AU), 0, "aʊ");
+assert_eq(_strivez(SVARA_PH_DIPH_OI), 0, "ɔɪ");
+assert_eq(_strivez(SVARA_PH_VOWEL_BIRD), 0, "ɝ");
+assert_eq(shabda_phoneme_to_ipa(SVARA_PH_VOWEL_Y), 0, "y is no English vowel and has no symbol");
+assert_eq(_strivez(SVARA_PH_VOWEL_Y), 0, "but it is a vowel");
+# the uvular χ is no English sound and has no symbol, so it is left out of the run
+var uvular = _vk5(SVARA_PH_FRIC_S, SVARA_PH_PLOSIVE_T, SVARA_PH_APPROX_R, SVARA_PH_FRIC_UVULAR_CH, SVARA_PH_VOWEL_ASH);
+assert_eq(vec_len(shabda_validate_phonotactics(uvular, SHABDA_LANG_ENGLISH)), 0, "stɹχæ: counted as stɹ");
+# "st-stra": three consonants may begin a syllable and four may end one
+var hyphen = _vk7(SVARA_PH_FRIC_S, SVARA_PH_PLOSIVE_T, SVARA_PH_SILENCE,
+    SVARA_PH_FRIC_S, SVARA_PH_PLOSIVE_T, SVARA_PH_APPROX_R, SVARA_PH_VOWEL_ASH);
+assert_eq(vec_len(shabda_validate_phonotactics(hyphen, SHABDA_LANG_ENGLISH)), 0, "st-stɹæ: two runs, both allowed");
+# before a silence the limit is the coda's (4), so four pass and five do not
+fn _before_pause(n): i64 {
+    var w = _vk1(SVARA_PH_VOWEL_ASH);
+    while (n > 0) { vec_push(w, SVARA_PH_PLOSIVE_T); n = n - 1; }
+    vec_push(w, SVARA_PH_SILENCE);
+    vec_push(w, SVARA_PH_VOWEL_ASH);
+    return shabda_validate_phonotactics(w, SHABDA_LANG_ENGLISH);
+}
+assert_eq(vec_len(_before_pause(4)), 0, "tttt before a silence");
+assert_eq(vec_len(_before_pause(5)), 1, "ttttt before a silence, reported once");
+assert_streq(vec_get(_before_pause(5), 0), "consonant cluster too long for coda: ttttt", "as a coda");
 
 # ================================================================
 # 3.1.2: VOWEL_E is /e/ in every table, /iː/ is VOWEL_LONG_I, and the Spanish rhotics

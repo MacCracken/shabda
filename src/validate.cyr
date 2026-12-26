@@ -10,7 +10,7 @@
 # accurate phoneme validates and an inaccurate one is reported. Accuracy decides,
 # not the Rust (ADR-0002): 3.1.2 retired the Rust's VOWEL_E stand-in for /iː/ (now
 # VOWEL_LONG_I) and /yː/ (now VOWEL_Y), so VOWEL_E is /e/ in every table, and spells
-# the Spanish tap ɾ and trill r, as IPA and varna 2.6.0 do (it was r / rr).
+# the Spanish tap ɾ and trill r, as IPA and varna do (it was r / rr).
 #
 # DEP POSITION: svara + varna. The entry file (tests/validate.tcyr / main.cyr)
 # includes lib/svara.cyr (SVARA_PH_* ordinals + SVARA_CLASS_* + phoneme class
@@ -28,12 +28,13 @@
 # ================================================================
 # Phoneme -> &'static str IPA tables. Six of them, one per language. Each is an
 # if-chain over the svara phoneme ordinal returning a cstring; a phoneme with no
-# single-IPA equivalent (Silence, inventory gaps) returns 0 (== Rust None).
+# symbol in the language's table (Silence, the German diphthongs, which varna's German
+# inventory lacks, a foreign sound) returns 0 (== Rust None).
 # ================================================================
 
-# English (was `phoneme_to_ipa`). Returns 0 for Silence and for the four
-# phonemes valid in English but absent from varna 1.0's inventory (DiphthongAI,
-# DiphthongAU, DiphthongOI, VowelBird) — see VARNA_INVENTORY_GAPS below.
+# English (was `phoneme_to_ipa`). Returns 0 for Silence and for a sound that is not
+# English and has no symbol here. The diphthongs of PRICE, MOUTH and CHOICE and the
+# NURSE vowel returned 0 too until varna 2.7.0's inventory had them.
 #must_use
 fn shabda_phoneme_to_ipa(phoneme): cstring {
     # Vowels
@@ -51,15 +52,14 @@ fn shabda_phoneme_to_ipa(phoneme): cstring {
     if (phoneme == SVARA_PH_VOWEL_OPEN_E)  { return "ɛ"; }
     if (phoneme == SVARA_PH_VOWEL_CUP_V)   { return "ʌ"; }
     if (phoneme == SVARA_PH_VOWEL_LONG_I)  { return "iː"; }
-    # NURSE vowel (ɜː) — valid English, not yet in varna 1.0 inventory  #skip-lint
-    if (phoneme == SVARA_PH_VOWEL_BIRD)    { return 0; }
-    # Diphthongs present in varna's English inventory
+    # NURSE: varna writes the one rhotic vowel of General American ɝ, stressed or not
+    if (phoneme == SVARA_PH_VOWEL_BIRD)    { return "ɝ"; }
+    # Diphthongs
     if (phoneme == SVARA_PH_DIPH_EI)       { return "eɪ"; }
     if (phoneme == SVARA_PH_DIPH_OU)       { return "oʊ"; }
-    # Diphthongs valid in English but not yet in varna 1.0 inventory  #skip-lint
-    if (phoneme == SVARA_PH_DIPH_AI)       { return 0; }
-    if (phoneme == SVARA_PH_DIPH_AU)       { return 0; }
-    if (phoneme == SVARA_PH_DIPH_OI)       { return 0; }
+    if (phoneme == SVARA_PH_DIPH_AI)       { return "aɪ"; }
+    if (phoneme == SVARA_PH_DIPH_AU)       { return "aʊ"; }
+    if (phoneme == SVARA_PH_DIPH_OI)       { return "ɔɪ"; }
     # Plosives
     if (phoneme == SVARA_PH_PLOSIVE_P)     { return "p"; }
     if (phoneme == SVARA_PH_PLOSIVE_B)     { return "b"; }
@@ -356,18 +356,13 @@ fn shabda_phoneme_to_ipa_for(phoneme, language): cstring {
 }
 
 # ================================================================
-# VARNA_INVENTORY_GAPS — phonemes that are valid English sounds but not yet in  #skip-lint
-# varna 1.0's inventory; skipped during validation to avoid false positives.
-# Built as a fresh vec of ordinals (order matches the Rust const array).
+# VARNA_INVENTORY_GAPS — the English phonemes that varna's English inventory lacks,
+# which validation passes over. A fresh vec of ordinals, empty since varna 2.7.0:
+# aɪ aʊ ɔɪ and the NURSE vowel, the Rust const array's four, are in the inventory now.
 # ================================================================
 #must_use
 fn shabda_varna_inventory_gaps(): i64 {
-    var v = vec_new();
-    vec_push(v, SVARA_PH_DIPH_AI);    # PRICE: aɪ
-    vec_push(v, SVARA_PH_DIPH_AU);    # MOUTH: aʊ
-    vec_push(v, SVARA_PH_DIPH_OI);    # CHOICE: ɔɪ
-    vec_push(v, SVARA_PH_VOWEL_BIRD); # NURSE: ɜː
-    return v;
+    return _shabda_vec_new_a(default_alloc());
 }
 
 # ================================================================
@@ -378,13 +373,12 @@ fn shabda_varna_inventory_gaps(): i64 {
 # Language -> if-chain + fallback to English.
 #must_use
 fn shabda_inventory_for(language): i64 {
-    if (language == SHABDA_LANG_ENGLISH)  { return phoneme_english(); }
-    if (language == SHABDA_LANG_SPANISH)  { return phoneme_spanish(); }
-    if (language == SHABDA_LANG_GERMAN)   { return phoneme_german(); }
-    if (language == SHABDA_LANG_HINDI)    { return phoneme_hindi(); }
-    if (language == SHABDA_LANG_ARABIC)   { return phoneme_classical_arabic(); }
-    if (language == SHABDA_LANG_SANSKRIT) { return phoneme_sanskrit(); }
-    return phoneme_english();
+    if (language == SHABDA_LANG_SPANISH)  { return _shabda_kept0(&phoneme_spanish); }
+    if (language == SHABDA_LANG_GERMAN)   { return _shabda_kept0(&phoneme_german); }
+    if (language == SHABDA_LANG_HINDI)    { return _shabda_kept0(&phoneme_hindi); }
+    if (language == SHABDA_LANG_ARABIC)   { return _shabda_kept0(&phoneme_classical_arabic); }
+    if (language == SHABDA_LANG_SANSKRIT) { return _shabda_kept0(&phoneme_sanskrit); }
+    return _shabda_kept0(&phoneme_english);       # English, and the fallback
 }
 
 # varna Phonotactics for a language (was `phonotactics_for`). Rust returns
@@ -392,7 +386,7 @@ fn shabda_inventory_for(language): i64 {
 # language. Sentinel: English -> handle, else 0 (== None).
 #must_use
 fn shabda_phonotactics_for(language): i64 {
-    if (language == SHABDA_LANG_ENGLISH) { return phonotactics_english(); }
+    if (language == SHABDA_LANG_ENGLISH) { return _shabda_kept0(&phonotactics_english); }
     return 0;
 }
 
@@ -400,14 +394,11 @@ fn shabda_phonotactics_for(language): i64 {
 # Validation.
 # ================================================================
 
-# True (1) if a phoneme counts as a "vowel" for the phonotactics consonant-run
-# reset: Vowel or Diphthong class, OR the Silence phoneme (Rust
-# `matches!(ph.class(), Vowel | Diphthong) || ph == Silence`).
+# True (1) if a phoneme is a vowel for the phonotactics: the Vowel or Diphthong class.
 fn _shabda_validate_is_vowel(ph): i64 {
     var c = svara_phoneme_class(ph);
     if (c == SVARA_CLASS_VOWEL) { return 1; }
     if (c == SVARA_CLASS_DIPHTHONG) { return 1; }
-    if (ph == SVARA_PH_SILENCE) { return 1; }
     return 0;
 }
 
@@ -416,7 +407,11 @@ fn _shabda_validate_is_vowel(ph): i64 {
 # vec means no violations. No constraints for the language -> empty vec.
 #
 # The consonant run is a vec of IPA cstrs; on a vowel boundary a run longer than
-# max_onset is a violation; a trailing run longer than max_coda is a violation.
+# max_onset is a violation; a run longer than max_coda before a silence or at the end
+# is a violation. Every vowel ends a run, and so does a silence, which the rules put
+# where a word has a hyphen. The Rust asked for the phoneme's IPA first, so a vowel
+# without one (aɪ aʊ ɔɪ and NURSE, until varna 2.7.0) and a silence ended nothing, and
+# "strives" was reported as one cluster stɹvz.
 # Report text mirrors Rust's alloc::format! output exactly (join is empty-sep
 # concat of the collected IPA cstrs).
 #must_use
@@ -427,7 +422,7 @@ fn shabda_validate_phonotactics(phonemes, language): i64 {
 # shabda_validate_phonotactics, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_validate_phonotactics_a(a, phonemes, language): i64 {
-    var violations = vec_new_a(a);
+    var violations = _shabda_vec_new_a(a);
     var constraints = shabda_phonotactics_for(language);
     if (constraints == 0) { return violations; }   # no constraints available
 
@@ -435,69 +430,74 @@ fn _shabda_validate_phonotactics_a(a, phonemes, language): i64 {
     var max_coda = phonotactics_max_coda(constraints);
 
     # Walk phonemes, tracking a run of consonant IPA cstrs.
-    var consonant_run = vec_new_a(a);
-    var n = vec_len(phonemes);
+    var consonant_run = _shabda_vec_new_a(a);
+    var n = _shabda_vec_len(phonemes);
     var i = 0;
     while (i < n) {
         var ph = vec_get(phonemes, i);
-        # Rust: `if let Some(ipa) = phoneme_to_ipa(ph)` — English table, always.
-        var ipa = shabda_phoneme_to_ipa(ph);
-        if (ipa != 0) {
-            if (_shabda_validate_is_vowel(ph) == 1) {
-                if (vec_len(consonant_run) > max_onset) {
-                    var joined = _shabda_validate_join_a(a, consonant_run);
-                    _shabda_vec_push_a(a, violations, _shabda_validate_onset_msg_a(a, joined));
-                }
-                consonant_run = vec_new_a(a);   # Rust `consonant_run.clear()`
-            } else {
-                _shabda_vec_push_a(a, consonant_run, ipa);
+        if (_shabda_validate_is_vowel(ph) == 1) {
+            if (vec_len(consonant_run) > max_onset) {
+                var joined = _shabda_validate_join_a(a, consonant_run);
+                _shabda_vec_push_a(a, violations, _shabda_validate_onset_msg_a(a, joined));
             }
+            vec_truncate(consonant_run, 0);   # Rust `consonant_run.clear()`
+        } elif (ph == SVARA_PH_SILENCE) {
+            _shabda_validate_coda_a(a, violations, consonant_run, max_coda);
+            vec_truncate(consonant_run, 0);
+        } else {
+            # English table, always. A sound it has no symbol for is left out of the run.
+            var ipa = shabda_phoneme_to_ipa(ph);
+            if (ipa != 0) { _shabda_vec_push_a(a, consonant_run, ipa); }
         }
         i = i + 1;
     }
 
-    # Final consonant run vs max coda.
-    if (vec_len(consonant_run) > max_coda) {
-        var joined2 = _shabda_validate_join_a(a, consonant_run);
-        _shabda_vec_push_a(a, violations, _shabda_validate_coda_msg_a(a, joined2));
-    }
-
+    _shabda_validate_coda_a(a, violations, consonant_run, max_coda);
     return violations;
+}
+
+# Report the consonant run that ends a syllable if it is longer than max_coda.
+fn _shabda_validate_coda_a(a, violations, run, max_coda): i64 {
+    if (vec_len(run) > max_coda) {
+        _shabda_vec_push_a(a, violations, _shabda_validate_coda_msg_a(a, _shabda_validate_join_a(a, run)));
+    }
+    return 0;
 }
 
 # Join a vec of IPA cstrs with the empty separator (Rust `run.join("")`).
 # Returns a fresh NUL-terminated cstr.
 fn _shabda_validate_join_a(a, run): cstring {
-    var sb = str_builder_new_a(a);
+    var sb = _shabda_str_builder_a(a);
     var n = vec_len(run);
     var i = 0;
     while (i < n) {
         _shabda_sb_add_cstr_a(a, sb, vec_get(run, i));
         i = i + 1;
     }
-    return _shabda_str_cstr_a(a, str_builder_build_a(a, sb));
+    return _shabda_str_cstr_a(a, _shabda_str_build_a(a, sb));
 }
 
 # "consonant cluster too long for onset: {joined}" (Rust format!).
 fn _shabda_validate_onset_msg_a(a, joined): cstring {
-    var sb = str_builder_new_a(a);
+    var sb = _shabda_str_builder_a(a);
     _shabda_sb_add_cstr_a(a, sb, "consonant cluster too long for onset: ");
     _shabda_sb_add_cstr_a(a, sb, joined);
-    return _shabda_str_cstr_a(a, str_builder_build_a(a, sb));
+    return _shabda_str_cstr_a(a, _shabda_str_build_a(a, sb));
 }
 
 # "consonant cluster too long for coda: {joined}" (Rust format!).
 fn _shabda_validate_coda_msg_a(a, joined): cstring {
-    var sb = str_builder_new_a(a);
+    var sb = _shabda_str_builder_a(a);
     _shabda_sb_add_cstr_a(a, sb, "consonant cluster too long for coda: ");
     _shabda_sb_add_cstr_a(a, sb, joined);
-    return _shabda_str_cstr_a(a, str_builder_build_a(a, sb));
+    return _shabda_str_cstr_a(a, _shabda_str_build_a(a, sb));
 }
 
 # Validate that every phoneme in the vec exists in the given inventory, using
 # language-aware IPA mapping (was `validate_phonemes_for`). Returns a vec of IPA
 # cstrs NOT in the inventory. Empty vec == all valid. A phoneme with no IPA
-# (sentinel 0) is skipped (Rust `if let Some(ipa) = ... && !inventory.has(ipa)`).
+# (sentinel 0) is skipped (Rust `if let Some(ipa) = ... && !inventory.has(ipa)`). An
+# inventory of 0 has no phoneme in it.
 #must_use
 fn shabda_validate_phonemes_for(phonemes, inventory, language): i64 {
     return _shabda_validate_phonemes_for_a(default_alloc(), phonemes, inventory, language);
@@ -506,14 +506,14 @@ fn shabda_validate_phonemes_for(phonemes, inventory, language): i64 {
 # shabda_validate_phonemes_for, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_validate_phonemes_for_a(a, phonemes, inventory, language): i64 {
-    var invalid = vec_new_a(a);
-    var n = vec_len(phonemes);
+    var invalid = _shabda_vec_new_a(a);
+    var n = _shabda_vec_len(phonemes);
     var i = 0;
     while (i < n) {
         var ph = vec_get(phonemes, i);
         var ipa = shabda_phoneme_to_ipa_for(ph, language);
         if (ipa != 0) {
-            if (phoneme_has(inventory, ipa) == 0) {
+            if (inventory == 0 || phoneme_has(inventory, ipa) == 0) {
                 _shabda_vec_push_a(a, invalid, ipa);
             }
         }
@@ -522,7 +522,7 @@ fn _shabda_validate_phonemes_for_a(a, phonemes, inventory, language): i64 {
     return invalid;
 }
 
-# Validate phonemes against the English inventory (was `validate_phonemes`,
+# Validate phonemes against `inventory` by their English IPA (was `validate_phonemes`,
 # backwards-compatible alias). Returns a vec of invalid IPA cstrs.
 #must_use
 fn shabda_validate_phonemes(phonemes, inventory): i64 {

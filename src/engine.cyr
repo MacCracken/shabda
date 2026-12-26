@@ -76,7 +76,7 @@ var SHABDA_ENGINE_SIZE = 16;
 # ================================================================
 #must_use
 fn shabda_timing_new(vowel_scale, consonant_scale, pause_scale): i64 {
-    var p = alloc(SHABDA_TIMING_SIZE);
+    var p = _shabda_alloc(SHABDA_TIMING_SIZE);
     store64(p + SHABDA_TIMING_VOWEL, vowel_scale);
     store64(p + SHABDA_TIMING_CONSONANT, consonant_scale);
     store64(p + SHABDA_TIMING_PAUSE, pause_scale);
@@ -102,8 +102,9 @@ fn shabda_timing_consonant_scale(p): i64 { return load64(p + SHABDA_TIMING_CONSO
 fn shabda_timing_pause_scale(p): i64 { return load64(p + SHABDA_TIMING_PAUSE); }
 
 # ================================================================
-# ConvertOptions — builders mutate in place and return self (chainable), mirroring
-# the Rust `with_*(mut self) -> Self`.
+# ConvertOptions — each builder returns a changed copy and leaves its argument as it
+# was; calls chain. (Rust `with_*(mut self) -> Self`.) An options block of 0 is read as the
+# defaults, here and in the conversions.
 # ================================================================
 #must_use
 fn shabda_convert_options_new(): i64 {
@@ -113,7 +114,7 @@ fn shabda_convert_options_new(): i64 {
 # shabda_convert_options_new, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_convert_options_new_a(a): i64 {
-    var o = alloc_via(a, SHABDA_OPT_SIZE);
+    var o = _shabda_alloc_a(a, SHABDA_OPT_SIZE);
     store64(o + SHABDA_OPT_EMPHASIS, 0);
     store64(o + SHABDA_OPT_HAS_RATE, 0);
     store64(o + SHABDA_OPT_RATE_WPM, f64_from(0));
@@ -137,8 +138,8 @@ fn _shabda_convert_options_default_a(a): i64 {
 # Shallow copy of an options block — the value semantics the builders below need.
 #must_use
 fn _shabda_options_clone(o): i64 {
-    var c = alloc(SHABDA_OPT_SIZE);
-    if (c == 0) { return 0; }
+    if (o == 0) { return shabda_convert_options_new(); }
+    var c = _shabda_alloc(SHABDA_OPT_SIZE);
     store64(c + SHABDA_OPT_EMPHASIS, load64(o + SHABDA_OPT_EMPHASIS));
     store64(c + SHABDA_OPT_HAS_RATE, load64(o + SHABDA_OPT_HAS_RATE));
     store64(c + SHABDA_OPT_RATE_WPM, load64(o + SHABDA_OPT_RATE_WPM));
@@ -160,7 +161,6 @@ fn _shabda_options_clone(o): i64 {
 #must_use
 fn shabda_convert_options_with_emphasis(o, emphasis): i64 {
     var c = _shabda_options_clone(o);
-    if (c == 0) { return o; }
     store64(c + SHABDA_OPT_EMPHASIS, emphasis);
     return c;
 }
@@ -171,37 +171,47 @@ fn shabda_convert_options_with_emphasis(o, emphasis): i64 {
 #must_use
 fn shabda_convert_options_with_speaking_rate(o, wpm): i64 {
     var c = _shabda_options_clone(o);
-    if (c == 0) { return o; }
     store64(c + SHABDA_OPT_HAS_RATE, 1);
     store64(c + SHABDA_OPT_RATE_WPM, wpm);
     return c;
 }
 
 # A copy of `o` with timing profile `timing` (0 = svara's default durations). `o` is
-# unchanged; if the copy cannot be allocated, `o` is returned. (Rust with_timing)
+# unchanged. (Rust with_timing)
 #must_use
 fn shabda_convert_options_with_timing(o, timing): i64 {
     var c = _shabda_options_clone(o);
-    if (c == 0) { return o; }
     store64(c + SHABDA_OPT_TIMING, timing);
     return c;
 }
 
 # 1 if emphasis detection (ALL-CAPS and *asterisk* words) is on, 0 if off.
 #must_use
-fn shabda_convert_options_emphasis(o): i64 { return load64(o + SHABDA_OPT_EMPHASIS); }
+fn shabda_convert_options_emphasis(o): i64 {
+    if (o == 0) { return 0; }
+    return load64(o + SHABDA_OPT_EMPHASIS);
+}
 
 # 1 if a speaking rate is set, 0 if not (Rust speaking_rate_wpm is Some / None).
 #must_use
-fn shabda_convert_options_has_rate(o): i64 { return load64(o + SHABDA_OPT_HAS_RATE); }
+fn shabda_convert_options_has_rate(o): i64 {
+    if (o == 0) { return 0; }
+    return load64(o + SHABDA_OPT_HAS_RATE);
+}
 
 # Speaking rate in words per minute, an f64 bit pattern. Meaningful only when has_rate is 1.
 #must_use
-fn shabda_convert_options_rate_wpm(o): i64 { return load64(o + SHABDA_OPT_RATE_WPM); }
+fn shabda_convert_options_rate_wpm(o): i64 {
+    if (o == 0) { return 0; }
+    return load64(o + SHABDA_OPT_RATE_WPM);
+}
 
 # The timing profile, or 0 when none is set (svara's default durations).
 #must_use
-fn shabda_convert_options_timing(o): i64 { return load64(o + SHABDA_OPT_TIMING); }
+fn shabda_convert_options_timing(o): i64 {
+    if (o == 0) { return 0; }
+    return load64(o + SHABDA_OPT_TIMING);
+}
 
 # ================================================================
 # Language serde/name (Rust derives Serialize/Deserialize + Debug). Provide the
@@ -222,6 +232,7 @@ fn shabda_language_to_str(lang): cstring {
 # An unknown name gives SHABDA_LANG_ENGLISH.
 #must_use
 fn shabda_language_from_str(s): i64 {
+    if (s == 0) { return SHABDA_LANG_ENGLISH; }
     if (streq(s, "English") == 1)  { return SHABDA_LANG_ENGLISH; }
     if (streq(s, "Spanish") == 1)  { return SHABDA_LANG_SPANISH; }
     if (streq(s, "German") == 1)   { return SHABDA_LANG_GERMAN; }
@@ -233,32 +244,74 @@ fn shabda_language_from_str(s): i64 {
 
 # ================================================================
 # detect_language(text) -> Language tag or -1 (Rust Option::None). Always
-# compiled. Count codepoints in each known script via varna script_by_code; only
-# ("Latn", English) is wired (Rust leaves the rest as future). Return the language
-# with the most matching codepoints, or -1.
+# compiled. Only ("Latn", English) is wired (Rust leaves the rest as future), so a text
+# is English when it holds a Latin letter, and -1 otherwise.
+#
+# It reads varna's scripts, which shabda_g2p_new or the first call here builds: a program
+# with threads makes an engine before it starts them (see shabda_g2p_new).
 # ================================================================
 #must_use
 fn shabda_detect_language(text): i64 {
-    # trim empty -> None
-    var n = strlen(text);
-    var tso = alloc(8);
-    var teo = alloc(8);
-    if (tso == 0 || teo == 0) { return (0 - 1); }
-    _shabda_engine_trim(text, 0, n, tso, teo);
-    if (load64(teo) <= load64(tso)) { return (0 - 1); }
+    if (text == 0) { return 0 - 1; }
+    if (_shabda_engine_has_latin_letter(text) == 1) { return SHABDA_LANG_ENGLISH; }
+    return 0 - 1;
+}
 
-    # Only ("Latn", English) is wired.
-    var best_lang = (0 - 1);
-    var best_count = 0;
-    var script = script_by_code("Latn");
-    if (script != 0) {
-        var count = _shabda_engine_count_script_cps(text, script);
-        if (count > 0) {
-            best_lang = SHABDA_LANG_ENGLISH;
-            best_count = count;
+# 1 when `text` holds a letter that varna gives to the Latin script and to no other.
+#
+# varna 2.7.0 takes its ranges from Unicode's Script_Extensions, where a script also has
+# the marks and punctuation it shares: the combining acute is in Latn, Grek and Cyrl, the
+# narrow no-break space in Latn, the tone mark ˇ in Latn and Bopo. None of these tells
+# Latin from another script, so they count for nothing, and Greek written with combining
+# accents or 1 000 with a narrow space is not English.
+fn _shabda_engine_has_latin_letter(text): i64 {
+    var _sc = _shabda_engine_scripts();
+    var latn = script_by_code("Latn");
+    if (latn == 0) { return 0; }
+    var cp[8];
+    var p = text;
+    var adv = _shabda_utf8_next(p, &cp);
+    while (adv > 0) {
+        if (script_contains_codepoint(latn, load64(&cp)) == 1) {
+            if (unicode_is_alphabetic(load64(&cp)) == 1) {
+                if (_shabda_engine_in_other_script(load64(&cp)) == 0) { return 1; }
+            }
         }
+        p = p + adv;
+        adv = _shabda_utf8_next(p, &cp);
     }
-    return best_lang;
+    return 0;
+}
+
+# Have varna build the table of every script, once and kept for the process. The flag, not
+# varna's own list of them, says that it is done: shabda_g2p_new must still work when the
+# tables are gone (the last case of "Tables kept for the process" in error.cyr).
+var _shabda_engine_scripts_built = 0;
+fn _shabda_engine_scripts(): i64 {
+    if (atomic_load_acquire(&_shabda_engine_scripts_built) == 1) { return 0; }
+    var codes = _shabda_kept0(&script_all_codes);
+    var i = 0;
+    while (i < vec_len(codes)) {
+        var _s = _shabda_kept1(&script_by_code, vec_get(codes, i));
+        i = i + 1;
+    }
+    atomic_store_release(&_shabda_engine_scripts_built, 1);
+    return 0;
+}
+
+# 1 when a script of varna's other than Latin holds code point `cp`.
+fn _shabda_engine_in_other_script(cp): i64 {
+    var codes = script_all_codes();
+    var n = vec_len(codes);
+    var i = 0;
+    while (i < n) {
+        var code = vec_get(codes, i);
+        if (streq(code, "Latn") == 0) {
+            if (script_contains_codepoint(script_by_code(code), cp) == 1) { return 1; }
+        }
+        i = i + 1;
+    }
+    return 0;
 }
 
 # Rust str::trim over a byte buffer. Advances `s` past leading whitespace
@@ -283,18 +336,13 @@ fn _shabda_engine_trim(buf, start, end, out_s, out_e): i64 {
     return 0;
 }
 
-# Count codepoints in `text` that belong to `script` (via script_contains_codepoint).
-fn _shabda_engine_count_script_cps(text, script): i64 {
-    var count = 0;
-    var p = text;
-    var cpo = alloc(8);
-    var adv = _shabda_utf8_next(p, cpo);
-    while (adv > 0) {
-        if (script_contains_codepoint(script, load64(cpo)) == 1) { count = count + 1; }
-        p = p + adv;
-        adv = _shabda_utf8_next(p, cpo);
-    }
-    return count;
+# 1 when `text` is 0, empty or nothing but white space.
+fn _shabda_engine_is_blank(text): i64 {
+    if (text == 0) { return 1; }
+    var s[8];
+    var e[8];
+    _shabda_engine_trim(text, 0, strlen(text), &s, &e);
+    return load64(&e) <= load64(&s);
 }
 
 # ================================================================
@@ -308,11 +356,17 @@ fn _shabda_engine_count_script_cps(text, script): i64 {
 # language, and the English letter-to-sound rules (every language falls back to
 # them). Through 3.1.1 the first conversion built them, so with shabda_convert_a they
 # would have landed in the caller's Allocator and been reused after it was reset.
-# Built here, on the default heap like the engine, no conversion writes anything
-# outside its Allocator and the event vec it returns.
+# Built here, and kept for the process whatever allocation scope the caller has open (see
+# "Tables kept for the process" in error.cyr), no conversion writes anything outside its
+# Allocator and the event vec it returns.
+#
+# varna's tables, the inventory, the phonotactics and the scripts, serve the validators
+# and shabda_detect_language; no conversion reads them. varna fills its caches with plain
+# stores and no lock, so a program that asks those questions from several threads makes its
+# engine before it starts them.
 #must_use
 fn shabda_g2p_new(language): i64 {
-    var e = alloc(SHABDA_ENGINE_SIZE);
+    var e = _shabda_alloc(SHABDA_ENGINE_SIZE);
     store64(e + SHABDA_ENGINE_LANG, language);
     var dict = shbdk_dict_new();
     if (language == SHABDA_LANG_ENGLISH) {
@@ -322,6 +376,7 @@ fn shabda_g2p_new(language): i64 {
     var _rules = _shabda_het_rules();
     var _inv = shabda_inventory_for(language);
     var _pt = shabda_phonotactics_for(language);
+    var _sc = _shabda_engine_scripts();
     var _en = _shabda_en_rules_table();
     return e;
 }
@@ -377,7 +432,7 @@ fn _shabda_engine_split_ws(text): i64 {
 # _shabda_engine_split_ws, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_engine_split_ws_a(a, text): i64 {
-    var words = vec_new_a(a);
+    var words = _shabda_vec_new_a(a);
     var n = strlen(text);
     var i = 0;
     var start = 0;
@@ -388,12 +443,7 @@ fn _shabda_engine_split_ws_a(a, text): i64 {
         var wlen = shabda_ws_len_at(text, i, n);
         if (wlen > 0) {
             if (inword == 1) {
-                var len = i - start;
-                var buf = alloc_via(a, len + 1);
-                if (buf == 0) { return words; }
-                memcpy(buf, text + start, len);
-                store8(buf + len, 0);
-                _shabda_vec_push_a(a, words, buf);
+                _shabda_vec_push_a(a, words, _shabda_copy_bytes_a(a, text + start, i - start));
                 inword = 0;
             }
             i = i + wlen;
@@ -403,12 +453,7 @@ fn _shabda_engine_split_ws_a(a, text): i64 {
         }
     }
     if (inword == 1) {
-        var len2 = n - start;
-        var buf2 = alloc_via(a, len2 + 1);
-        if (buf2 == 0) { return words; }
-        memcpy(buf2, text + start, len2);
-        store8(buf2 + len2, 0);
-        _shabda_vec_push_a(a, words, buf2);
+        _shabda_vec_push_a(a, words, _shabda_copy_bytes_a(a, text + start, n - start));
     }
     return words;
 }
@@ -422,7 +467,7 @@ fn _shabda_engine_silence(duration): i64 {
 # _shabda_engine_silence, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_engine_silence_a(a, duration): i64 {
-    return _shabda_event_new_a(a, SVARA_PH_SILENCE, duration, SVARA_STRESS_UNSTRESSED);
+    return _shabda_event_a(a, SVARA_PH_SILENCE, duration, SVARA_STRESS_UNSTRESSED);
 }
 
 # 1 if `word` is any of the 4 marker tokens (comma/period pause, emph start/end).
@@ -438,7 +483,7 @@ fn _shabda_engine_is_marker(word): i64 {
 # nearest first (Rust words[..i].iter().rev().filter(non-marker).take(3)).
 #must_use
 fn _shabda_engine_preceding_a(a, words, i): i64 {
-    var preceding = vec_new_a(a);
+    var preceding = _shabda_vec_cap_a(a, 3);
     var j = i - 1;
     while (j >= 0) {
         if (vec_len(preceding) >= 3) { return preceding; }
@@ -460,51 +505,14 @@ fn _shabda_engine_copy_vec(v): i64 {
 # _shabda_engine_copy_vec, with every allocation drawn from Allocator `a`.
 #must_use
 fn _shabda_engine_copy_vec_a(a, v): i64 {
-    var out = vec_new_a(a);
     var n = vec_len(v);
+    var out = _shabda_vec_cap_a(a, n);
     var i = 0;
     while (i < n) {
         _shabda_vec_push_a(a, out, vec_get(v, i));
         i = i + 1;
     }
     return out;
-}
-
-# ================================================================
-# Dictionary lookup with the key drawn from an Allocator.
-#
-# shbdk_dict_lookup / shbdk_dict_lookup_all take no Allocator, and their lowercase
-# fast path allocates the 16-byte Str key on the default heap (shabdakosh 3.1.4,
-# shbdk_dict_lookup_entry). This takes that same path with the key from `a`: the
-# user overlay first, then the base map, through shabdakosh's public accessors. A
-# word that is not already lowercase goes to shbdk_dict_lookup_entry itself, whose
-# Unicode lowercasing (U+0130, a final capital sigma) this does not repeat.
-# shabda_normalize lowers every letter, so a conversion never takes that branch.
-# ================================================================
-fn _shabda_dict_entry_a(a, d, word): i64 {
-    if (word == 0) { return 0; }
-    if (shbdk_is_lower_cstr(word) == 0) { return shbdk_dict_lookup_entry(d, word); }
-    var key = str_from_a(a, word);
-    if (key == 0) { _shabda_alloc_refused("shabda: allocation refused\n", 27); }
-    var e = map_get(shbdk_dict_user_entries(d), key);
-    if (e != 0) { return e; }
-    return map_get(shbdk_dict_entries(d), key);
-}
-
-# shbdk_dict_lookup(d, word) with the key drawn from `a`: the primary
-# pronunciation's phonemes (shabdakosh's own vec), or 0.
-fn _shabda_dict_lookup_a(a, d, word): i64 {
-    var e = _shabda_dict_entry_a(a, d, word);
-    if (e == 0) { return 0; }
-    return shbdk_dict_entry_primary_phonemes(e);
-}
-
-# shbdk_dict_lookup_all(d, word) with the key drawn from `a`: the entry's vec of
-# pronunciations (shabdakosh's own), or 0.
-fn _shabda_dict_lookup_all_a(a, d, word): i64 {
-    var e = _shabda_dict_entry_a(a, d, word);
-    if (e == 0) { return 0; }
-    return shbdk_dict_entry_all(e);
 }
 
 # ================================================================
@@ -567,9 +575,9 @@ fn _shabda_engine_spelled_a(a, dict, word): i64 {
     var n = strlen(word);
     if (_shabda_engine_is_spelled(word) == 0) {
         if (n != 1 || _shabda_letter_name(load8(word)) == 0) { return 0; }
-        if (_shabda_dict_lookup_a(a, dict, word) != 0) { return 0; }   # "a", "i": the words
+        if (shbdk_dict_lookup(dict, word) != 0) { return 0; }   # "a", "i": the words
     }
-    var events = vec_new_a(a);
+    var events = _shabda_vec_new_a(a);
     var k = 0;
     while (k < n) {
         var name = _shabda_letter_name(load8(word + k));
@@ -583,7 +591,7 @@ fn _shabda_engine_spelled_a(a, dict, word): i64 {
                 if (k + 2 >= n) { st = SVARA_STRESS_PRIMARY; }
                 first_vowel = 0;
             }
-            _shabda_vec_push_a(a, events, _shabda_event_new_a(a, ph, svara_phoneme_duration(ph), st));
+            _shabda_vec_push_a(a, events, _shabda_event_a(a, ph, svara_phoneme_duration(ph), st));
             j = j + 1;
         }
         k = k + 2;
@@ -595,7 +603,7 @@ fn _shabda_engine_spelled_a(a, dict, word): i64 {
 # (shabdakosh's own vec, read only, or 0 when the dictionary has none) written to
 # *out_stress. An empty pronunciation list (pron 0) gives no phonemes.
 fn _shabda_engine_from_pron_a(a, pron, out_stress): i64 {
-    if (pron == 0) { return vec_new_a(a); }
+    if (pron == 0) { return _shabda_vec_new_a(a); }
     store64(out_stress, shbdk_pronunciation_stress(pron));
     return _shabda_engine_copy_vec_a(a, shbdk_pronunciation_phonemes(pron));
 }
@@ -614,14 +622,14 @@ fn _shabda_engine_lookup_a(a, e, word, preceding, out_stress): i64 {
 
     var rule = shabda_heteronym_lookup(word);
     if (rule != 0) {
-        var prons = _shabda_dict_lookup_all_a(a, dict, word);
+        var prons = shbdk_dict_lookup_all(dict, word);
         if (prons != 0) {
-            return _shabda_engine_from_pron_a(a, _shabda_select_pronunciation_a(a, rule, preceding, prons), out_stress);
+            return _shabda_engine_from_pron_a(a, _shabda_select_pronunciation(rule, preceding, prons), out_stress);
         }
         return _shabda_engine_rules_a(a, language, word);
     }
 
-    var dent = _shabda_dict_entry_a(a, dict, word);
+    var dent = shbdk_dict_lookup_entry(dict, word);
     if (dent != 0) {
         return _shabda_engine_from_pron_a(a, shbdk_dict_entry_primary(dent), out_stress);
     }
@@ -630,9 +638,9 @@ fn _shabda_engine_lookup_a(a, e, word, preceding, out_stress): i64 {
     # dictionary and rules are ASCII. In Spanish and German the accents are the
     # language's own letters (ñ, á, ü, ö, ß ...), which the rules read: stripping
     # them made "niño" "nino" and "über" "uber".
-    if (language == SHABDA_LANG_ENGLISH && _shabda_is_foreign_word_a(a, word) == 1) {
+    if (language == SHABDA_LANG_ENGLISH && shabda_is_foreign_word(word) == 1) {
         var stripped = _shabda_strip_diacritics_a(a, word);
-        var sent = _shabda_dict_entry_a(a, dict, stripped);
+        var sent = shbdk_dict_lookup_entry(dict, stripped);
         if (sent != 0) {
             return _shabda_engine_from_pron_a(a, shbdk_dict_entry_primary(sent), out_stress);
         }
@@ -654,18 +662,22 @@ fn shabda_convert(e, text, out_events): i64 {
 # shabda_convert with every allocation drawn from Allocator `a` (the stdlib's `_a`
 # convention): the events vec, the events, and everything the conversion builds on
 # the way. Nothing is written to the default heap or to the engine, so a caller that
-# passes an arena and resets it after reading the events gets all of it back. A
-# conversion has no error for a refused allocation, so pass an Allocator that grows,
-# such as arena_allocator_growable(): a refused vec or builder grow ends the process,
-# as vec_push does.
+# passes an arena and resets it after reading the events gets all of it back.
+#
+# A conversion has no error for a refused allocation: whichever one is refused, the process
+# ends with status 1, as at vec_push. So pass an Allocator that grows, such as
+# arena_allocator_growable(), and limit the length of a text that comes from outside (the
+# README says what a byte of text can cost).
 #must_use
 fn shabda_convert_a(a, e, text, out_events): i64 {
+    if (a == 0) { return shabda_err_invalid_input(); }
     return shabda_convert_with_a(a, e, text, _shabda_convert_options_default_a(a), out_events);
 }
 
 # ================================================================
 # convert_with(e, text, options, out_events) -> packed err (0 ok); on ok writes
 # the events vec to *out_events. THE PIPELINE — replicates engine.rs convert_with.
+# `options` 0 is the defaults; any other argument of 0 is an InvalidInput error.
 # ================================================================
 #must_use
 fn shabda_convert_with(e, text, options, out_events): i64 {
@@ -677,22 +689,12 @@ fn shabda_convert_with(e, text, options, out_events): i64 {
 #must_use
 fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
     # 1. empty text -> InvalidInput error.
-    var tn = strlen(text);
-    var tso = alloc_via(a, 8);
-    var teo = alloc_via(a, 8);
-    if (tso == 0 || teo == 0) { return shabda_err_invalid_input(); }
-    _shabda_engine_trim(text, 0, tn, tso, teo);
-    if (load64(teo) <= load64(tso)) { return shabda_err_invalid_input(); }
+    if (a == 0 || e == 0 || out_events == 0) { return shabda_err_invalid_input(); }
+    if (_shabda_engine_is_blank(text) == 1) { return shabda_err_invalid_input(); }
 
     var language = load64(e + SHABDA_ENGINE_LANG);
 
-    # 2. inventory (always compiled).
-    var inv = shabda_inventory_for(language);
-
-    # 3. intonation (computed; used by nothing downstream — parity with Rust).
-    var intonation = shabda_detect_intonation(text);
-
-    # 4. normalize (with or without emphasis).
+    # 2. normalize (with or without emphasis).
     var normalized = 0;
     if (shabda_convert_options_emphasis(options) != 0) {
         normalized = _shabda_normalize_with_emphasis_a(a, text);
@@ -700,17 +702,16 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
         normalized = _shabda_normalize_a(a, text);
     }
 
-    # 5. split on whitespace.
+    # 3. split on whitespace.
     var words = _shabda_engine_split_ws_a(a, normalized);
     var nwords = vec_len(words);
 
-    # 6. events + emphasis state; the slot a lookup writes the dictionary's stress to.
-    var events = vec_new_a(a);
+    # 4. events + emphasis state; the slot a lookup writes the dictionary's stress to.
+    var events = _shabda_vec_new_a(a);
     var emphasis_active = 0;
-    var stress_slot = alloc_via(a, 8);
-    if (stress_slot == 0) { return shabda_err_invalid_input(); }
+    var stress_slot[8];
 
-    # 7. per-word loop.
+    # 5. per-word loop.
     var i = 0;
     while (i < nwords) {
         var word = vec_get(words, i);
@@ -749,24 +750,24 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
             var preceding = _shabda_engine_preceding_a(a, words, i);
 
             # f. LOOKUP (dict-first, rule fallback).
-            var phonemes = _shabda_engine_lookup_a(a, e, word, preceding, stress_slot);
-            var dict_stress = load64(stress_slot);
+            var phonemes = _shabda_engine_lookup_a(a, e, word, preceding, &stress_slot);
+            var dict_stress = load64(&stress_slot);
 
-            # g. debug validation — always compiled, results DISCARDED, never abort.
-            var _invalid = _shabda_validate_phonemes_for_a(a, phonemes, inv, language);
-            var _violations = _shabda_validate_phonotactics_a(a, phonemes, language);
-
-            # h. skip empties.
+            # g. skip empties. (The Rust validated the phonemes here for its debug log and
+            # went on whatever came of it. Through 3.2.0 this did the same and threw the
+            # reports away: they took a quarter of the memory of English prose, a tenth in
+            # the other languages, and made every conversion read varna's tables, which can
+            # be lost to alloc_reset().)
             if (vec_len(phonemes) == 0) {
                 i = i + 1;
                 continue;
             }
 
-            # i/j/k. stress: the dictionary's where it has it (shabdakosh 3.2.0);
+            # h. stress: the dictionary's where it has it (shabdakosh 3.2.0);
             # otherwise syllabify and assign it by rule: the language's onsets, and for
             # English its own stress rules (the syllabic rule is Latin's; see
             # shabda_assign_stress_english).
-            var is_content = _shabda_is_content_word_a(a, word);
+            var is_content = shabda_is_content_word(word);
             if (dict_stress != 0) {
                 word_events = _shabda_assign_stress_dictionary_a(a, phonemes, dict_stress, is_content);
             } else {
@@ -781,12 +782,12 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
             }
         }
 
-        # l. emphasis if active.
+        # i. emphasis if active.
         if (emphasis_active == 1) {
             shabda_apply_emphasis(word_events);
         }
 
-        # m. append word events.
+        # j. append word events.
         var wn = vec_len(word_events);
         var wi = 0;
         while (wi < wn) {
@@ -794,7 +795,7 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
             wi = wi + 1;
         }
 
-        # n. inter-word silence (not after last word).
+        # k. inter-word silence (not after last word).
         if (i < nwords - 1) {
             _shabda_vec_push_a(a, events, _shabda_engine_silence_a(a, SHABDA_ENGINE_WORD_DUR));
         }
@@ -802,17 +803,17 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
         i = i + 1;
     }
 
-    # 8. rate scaling.
+    # 6. rate scaling.
     if (shabda_convert_options_has_rate(options) == 1) {
         shabda_apply_rate(events, shabda_convert_options_rate_wpm(options));
     }
-    # 9. timing profile.
+    # 7. timing profile.
     var timing = shabda_convert_options_timing(options);
     if (timing != 0) {
         shabda_apply_timing(events, timing);
     }
 
-    # 10. ok — write out the events vec.
+    # 8. ok — write out the events vec.
     store64(out_events, events);
     return 0;
 }
@@ -828,20 +829,29 @@ fn shabda_speak(e, text, voice, sample_rate, out_samples): i64 {
 # speak_with: convert, push each event to a sequence, render to samples. Render
 # error -> shabda_err_rule_error() (Rust maps the svara error into RuleError).
 # Writes the samples vec to *out_samples on ok.
+#
+# An event of duration 0, which a pause scale of 0 makes, is left out: it has no samples,
+# and svara refuses it, so through 3.2.0 one of them refused the whole text. When every event
+# is one, that is the render error it was. Speech longer than one vec of samples holds is
+# refused before a sample is made (see _shabda_engine_sample_count).
 #must_use
 fn shabda_speak_with(e, text, voice, sample_rate, options, out_samples): i64 {
-    var evslot = alloc(8);
-    var cerr = shabda_convert_with(e, text, options, evslot);
+    if (voice == 0 || out_samples == 0) { return shabda_err_invalid_input(); }
+    var evslot[8];
+    var cerr = shabda_convert_with(e, text, options, &evslot);
     if (shabda_is_err(cerr) == 1) { return cerr; }
-    var events = load64(evslot);
+    var events = load64(&evslot);
 
     var seq = svara_sequence_new();
     var n = vec_len(events);
     var i = 0;
     while (i < n) {
-        svara_sequence_push(seq, vec_get(events, i));
+        var ev = vec_get(events, i);
+        if (f64_eq(SvPhonemeEvent_duration(ev), 0) == 0) { svara_sequence_push(seq, ev); }
         i = i + 1;
     }
+    if (n > 0 && vec_len(svara_sequence_events(seq)) == 0) { return shabda_err_rule_error(); }
+    if (_shabda_engine_sample_count(seq, sample_rate) < 0) { return shabda_err_rule_error(); }
 
     var samples = svara_sequence_render(seq, voice, sample_rate);
     if (svara_is_err(samples) == 1) { return shabda_err_rule_error(); }
@@ -849,24 +859,62 @@ fn shabda_speak_with(e, text, voice, sample_rate, options, out_samples): i64 {
     return 0;
 }
 
+# How many samples svara_sequence_render(seq, voice, sample_rate) will give, or -1 when it
+# will refuse: more than one vec holds (SV_MAX_SAMPLES, an hour and a half at 48 kHz),
+# or an event whose duration no render takes. svara renders every phoneme and keeps the
+# samples before it adds up how many the joined ones are, so 32,768 digits took a minute or
+# more and 6.7 GB to be refused. This adds up the same counts first, as its svara_seq_join
+# does.
+fn _shabda_engine_sample_count(seq, sample_rate): i64 {
+    var events = svara_sequence_events(seq);
+    var n = vec_len(events);
+    var min_cf = svara_seq_min_crossfade(seq, sample_rate);
+    var total = 0;
+    var fade_in = 0;
+    var cnt = 0;
+    if (n > 0) { cnt = _shabda_engine_event_samples(events, 0, sample_rate); }
+    var i = 0;
+    while (i < n) {
+        if (cnt < 0 || cnt > SV_MAX_SAMPLES - total) { return 0 - 1; }
+        if (fade_in > cnt) { fade_in = cnt; }
+        total = total + cnt - fade_in;
+        if (i + 1 < n) {
+            var next = _shabda_engine_event_samples(events, i + 1, sample_rate);
+            if (next < 0) { return 0 - 1; }
+            fade_in = svara_seq_crossfade_len(events, i, cnt, next, min_cf);
+            cnt = next;
+        }
+        i = i + 1;
+    }
+    return total;
+}
+
+# The samples svara renders event `i` of `events` to, or -1 for a duration it refuses.
+fn _shabda_engine_event_samples(events, i, sample_rate): i64 {
+    var d = svara_seq_event_duration(vec_get(events, i), svara_seq_in_cluster(events, i));
+    if (f64_le(d, 0) == 1 || svara_is_finite(d) == 0) { return 0 - 1; }
+    return svara_count_from_f64(f64_mul(d, sample_rate));
+}
+
 # ================================================================
 # convert_ssml(e, ssml, out_events) -> packed err (0 ok); writes events on ok.
+#
+# Every allocation is from the default heap, or the open allocation scope; as at
+# shabda_convert_a, a refused one ends the process. A <break> and the lengthening of a
+# <prosody> are as long as the document says: a program that takes SSML from outside limits
+# the total before it renders the events (shabda_speak has its own limit).
 # ================================================================
 #must_use
 fn shabda_convert_ssml(e, ssml, out_events): i64 {
     # trim empty -> InvalidInput.
-    var n = strlen(ssml);
-    var sso = alloc(8);
-    var seo = alloc(8);
-    if (sso == 0 || seo == 0) { return shabda_err_invalid_input(); }
-    _shabda_engine_trim(ssml, 0, n, sso, seo);
-    if (load64(seo) <= load64(sso)) { return shabda_err_invalid_input(); }
+    if (e == 0 || out_events == 0) { return shabda_err_invalid_input(); }
+    if (_shabda_engine_is_blank(ssml) == 1) { return shabda_err_invalid_input(); }
 
     var nodes = shabda_ssml_parse(ssml);
     if (nodes == 0) { return shabda_err_invalid_input(); }   # Rust parse Err
 
-    var events = vec_new();
-    var rc = _shabda_engine_render_ssml_nodes(e, nodes, shabda_convert_options_default(), events);
+    var events = _shabda_vec_new();
+    var rc = _shabda_engine_render_ssml_nodes(e, nodes, shabda_convert_options_default(), events, SHABDA_EMPH_NONE, 0);
     if (shabda_is_err(rc) == 1) { return rc; }
     store64(out_events, events);
     return 0;
@@ -875,9 +923,19 @@ fn shabda_convert_ssml(e, ssml, out_events): i64 {
 # ================================================================
 # render_ssml_nodes (recursive). Appends into `events`. Returns 0 on ok, or a
 # packed error propagated from a convert_with call (Rust `?`).
+#
+# `outer` and `inside` say which <emphasis> elements stand around these nodes: `outer` is
+# the level of the outermost one that is not "none", SHABDA_EMPH_NONE with none around, and
+# `inside` holds SHABDA_IN_REDUCED and SHABDA_IN_STRONG for the levels found at any depth.
+# Each text run is marked by them once, after its conversion. Through 3.2.0 every element
+# walked all the events of its content again, and each "strong" of a nest made the vowels 1.3
+# times longer still: 30 of them around "bat" made its vowel five minutes long.
 # ================================================================
+var SHABDA_IN_REDUCED = 1;
+var SHABDA_IN_STRONG  = 2;
+
 #must_use
-fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events): i64 {
+fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events, outer, inside): i64 {
     var n = vec_len(nodes);
     var i = 0;
     while (i < n) {
@@ -885,52 +943,46 @@ fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events): i64 {
         var tag = shabda_ssml_node_tag(node);
 
         if (tag == SHABDA_SSML_TEXT) {
-            var text_str = shabda_ssml_node_text(node);
-            var text = str_cstr(text_str);
+            var text = _shabda_str_cstr_a(default_alloc(), shabda_ssml_node_text(node));
             # non-empty (trimmed) text only.
-            var tn = strlen(text);
-            var rso = alloc(8);
-            var reo = alloc(8);
-            if (rso == 0 || reo == 0) { return shabda_err_invalid_input(); }
-            _shabda_engine_trim(text, 0, tn, rso, reo);
-            if (load64(reo) > load64(rso)) {
-                var teslot = alloc(8);
-                var terr = shabda_convert_with(e, text, base_options, teslot);
+            if (_shabda_engine_is_blank(text) == 0) {
+                var teslot[8];
+                var terr = shabda_convert_with(e, text, base_options, &teslot);
                 if (shabda_is_err(terr) == 1) { return terr; }
-                var text_events = load64(teslot);
+                var text_events = load64(&teslot);
                 var ten = vec_len(text_events);
                 var ti = 0;
                 while (ti < ten) {
-                    vec_push(events, vec_get(text_events, ti));
+                    var tev = vec_get(text_events, ti);
+                    _shabda_engine_emphasize(tev, outer, inside);
+                    _shabda_vec_push(events, tev);
                     ti = ti + 1;
                 }
             }
         } elif (tag == SHABDA_SSML_BREAK) {
-            # duration_ms / 1000.0 seconds.
+            # duration_ms / 1000.0 seconds. A break of no length is no event: svara renders
+            # none of duration 0.
             var duration_ms = shabda_ssml_node_duration(node);
-            var duration_secs = f64_div(f64_from(duration_ms), f64_from(1000));
-            vec_push(events, _shabda_engine_silence(duration_secs));
+            if (duration_ms > 0) {
+                var duration_secs = f64_div(f64_from(duration_ms), f64_from(1000));
+                _shabda_vec_push(events, _shabda_engine_silence(duration_secs));
+            }
         } elif (tag == SHABDA_SSML_EMPHASIS) {
-            # base + emphasis detection (on, or off for level="none"); recurse; then
-            # mark the content per level. SSML 1.1 §3.2.2: moderate (the default) is
+            # base + emphasis detection (on, or off for level="none"); recurse, the content
+            # marked per level. SSML 1.1 §3.2.2: moderate (the default) is
             # emphasis, strong more of it, none prevents it, reduced is its opposite.
             # Through 3.1.2 moderate did nothing to a lowercase word, and none was read
             # as moderate.
             var level = shabda_ssml_node_level(node);
-            var eopts = _shabda_engine_opts_with_emphasis(base_options);
-            if (level == SHABDA_EMPH_NONE) { store64(eopts + SHABDA_OPT_EMPHASIS, 0); }
-            var start = vec_len(events);
-            var erc = _shabda_engine_render_ssml_nodes(e, shabda_ssml_node_children(node), eopts, events);
+            var eopts = shabda_convert_options_with_emphasis(base_options, level != SHABDA_EMPH_NONE);
+            var eouter = outer;
+            if (outer == SHABDA_EMPH_NONE) { eouter = level; }
+            var einside = inside;
+            if (level == SHABDA_EMPH_REDUCED) { einside = einside | SHABDA_IN_REDUCED; }
+            if (level == SHABDA_EMPH_STRONG) { einside = einside | SHABDA_IN_STRONG; }
+            var kids = shabda_ssml_node_children(node);
+            var erc = _shabda_engine_render_ssml_nodes(e, kids, eopts, events, eouter, einside);
             if (shabda_is_err(erc) == 1) { return erc; }
-            if (level == SHABDA_EMPH_STRONG) {
-                # Primary stress and 1.3x vowels, as an ALL-CAPS word gets.
-                _shabda_engine_apply_emphasis_range(events, start);
-            } elif (level == SHABDA_EMPH_REDUCED) {
-                _shabda_engine_destress_range(events, start);
-            } elif (level == SHABDA_EMPH_MODERATE) {
-                # Primary stress without the lengthening: less than strong.
-                _shabda_engine_stress_range(events, start);
-            }
         } elif (tag == SHABDA_SSML_PROSODY) {
             # rate? base+speaking_rate : base.
             var popts = base_options;
@@ -939,11 +991,12 @@ fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events): i64 {
                 # A multiplier of the default rate (SSML 1.1 §3.2.4).
                 var pbase = shabda_speaking_rate_wpm(SHABDA_RATE_MEDIUM);
                 var pwpm = f64_div(f64_mul(pbase, shabda_ssml_node_rate_percent(node)), f64_from(100));
-                popts = _shabda_engine_opts_with_rate(base_options, pwpm);
+                popts = shabda_convert_options_with_speaking_rate(base_options, pwpm);
             } elif (rate != SHABDA_RATE_NONE) {
-                popts = _shabda_engine_opts_with_rate(base_options, shabda_speaking_rate_wpm(rate));
+                popts = shabda_convert_options_with_speaking_rate(base_options, shabda_speaking_rate_wpm(rate));
             }
-            var prc = _shabda_engine_render_ssml_nodes(e, shabda_ssml_node_children(node), popts, events);
+            var pkids = shabda_ssml_node_children(node);
+            var prc = _shabda_engine_render_ssml_nodes(e, pkids, popts, events, outer, inside);
             if (shabda_is_err(prc) == 1) { return prc; }
         }
         i = i + 1;
@@ -951,75 +1004,19 @@ fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events): i64 {
     return 0;
 }
 
-# Clone `base` options, set emphasis=1 (Rust ConvertOptions{ emphasis:true, ..base }).
-#must_use
-fn _shabda_engine_opts_with_emphasis(base): i64 {
-    var o = alloc(SHABDA_OPT_SIZE);
-    store64(o + SHABDA_OPT_EMPHASIS, 1);
-    store64(o + SHABDA_OPT_HAS_RATE, load64(base + SHABDA_OPT_HAS_RATE));
-    store64(o + SHABDA_OPT_RATE_WPM, load64(base + SHABDA_OPT_RATE_WPM));
-    store64(o + SHABDA_OPT_TIMING, load64(base + SHABDA_OPT_TIMING));
-    return o;
-}
-
-# Clone `base` options, set speaking_rate=wpm (Rust ConvertOptions{ speaking_rate_wpm:Some(r), ..base }).
-#must_use
-fn _shabda_engine_opts_with_rate(base, wpm): i64 {
-    var o = alloc(SHABDA_OPT_SIZE);
-    store64(o + SHABDA_OPT_EMPHASIS, load64(base + SHABDA_OPT_EMPHASIS));
-    store64(o + SHABDA_OPT_HAS_RATE, 1);
-    store64(o + SHABDA_OPT_RATE_WPM, wpm);
-    store64(o + SHABDA_OPT_TIMING, load64(base + SHABDA_OPT_TIMING));
-    return o;
-}
-
-# apply_emphasis over events[start..] (Rust prosody::apply_emphasis on the tail).
-fn _shabda_engine_apply_emphasis_range(events, start): i64 {
-    var n = vec_len(events);
-    var i = start;
-    while (i < n) {
-        var ev = vec_get(events, i);
-        var ph = SvPhonemeEvent_phoneme(ev);
-        var c = svara_phoneme_class(ph);
-        if (c == SVARA_CLASS_VOWEL || c == SVARA_CLASS_DIPHTHONG) {
-            # In place, as Rust does (`event.stress = ...; event.duration *= ...`).
-            # Allocating a replacement made NESTED <emphasis> quadratic in permanent
-            # bump-allocator bytes: every level re-walks the whole event tail its
-            # children already produced, and each visit minted a fresh SvPhonemeEvent.
-            var edur = f64_mul(SvPhonemeEvent_duration(ev), SHABDA_PROSODY_EMPHASIS_DURATION_SCALE);
-            SvPhonemeEvent_set_duration(ev, edur);
-            SvPhonemeEvent_set_stress(ev, SVARA_STRESS_PRIMARY);
-        }
-        i = i + 1;
+# Mark event `ev` of a text run inside <emphasis> elements (`outer` and `inside` as above).
+# The outermost level has the last word on the stress, as when each element marked its
+# content after the ones inside it: strong and moderate put primary stress on a vowel,
+# reduced takes all stress away. Any strong makes a vowel 1.3 times longer, as an ALL-CAPS
+# word gets; moderate leaves the durations alone.
+fn _shabda_engine_emphasize(ev, outer, inside): i64 {
+    if (outer == SHABDA_EMPH_NONE) { return 0; }
+    if ((inside & SHABDA_IN_REDUCED) != 0) { SvPhonemeEvent_set_stress(ev, SVARA_STRESS_UNSTRESSED); }
+    if (_shabda_prosody_is_vowel_like(SvPhonemeEvent_phoneme(ev)) == 0) { return 0; }
+    if ((inside & SHABDA_IN_STRONG) != 0) {
+        SvPhonemeEvent_set_duration(ev, f64_mul(SvPhonemeEvent_duration(ev), SHABDA_PROSODY_EMPHASIS_DURATION_SCALE));
     }
-    return 0;
-}
-
-# Primary stress on every vowel of events[start..], durations unchanged: SSML
-# level="moderate".
-fn _shabda_engine_stress_range(events, start): i64 {
-    var n = vec_len(events);
-    var i = start;
-    while (i < n) {
-        var ev = vec_get(events, i);
-        var c = svara_phoneme_class(SvPhonemeEvent_phoneme(ev));
-        if (c == SVARA_CLASS_VOWEL || c == SVARA_CLASS_DIPHTHONG) {
-            SvPhonemeEvent_set_stress(ev, SVARA_STRESS_PRIMARY);
-        }
-        i = i + 1;
-    }
-    return 0;
-}
-
-# De-stress events[start..] to Unstressed (Rust Reduced: event.stress = Unstressed).
-fn _shabda_engine_destress_range(events, start): i64 {
-    var n = vec_len(events);
-    var i = start;
-    while (i < n) {
-        # In place, as Rust does — see the note in _shabda_engine_apply_emphasis_range.
-        SvPhonemeEvent_set_stress(vec_get(events, i), SVARA_STRESS_UNSTRESSED);
-        i = i + 1;
-    }
+    if (outer != SHABDA_EMPH_REDUCED) { SvPhonemeEvent_set_stress(ev, SVARA_STRESS_PRIMARY); }
     return 0;
 }
 
@@ -1031,12 +1028,8 @@ fn _shabda_engine_destress_range(events, start): i64 {
 #must_use
 fn shabda_convert_streaming(e, text, callback_fp): i64 {
     # trim empty -> InvalidInput.
-    var n = strlen(text);
-    var cso = alloc(8);
-    var ceo = alloc(8);
-    if (cso == 0 || ceo == 0) { return shabda_err_invalid_input(); }
-    _shabda_engine_trim(text, 0, n, cso, ceo);
-    if (load64(ceo) <= load64(cso)) { return shabda_err_invalid_input(); }
+    if (e == 0 || callback_fp == 0) { return shabda_err_invalid_input(); }
+    if (_shabda_engine_is_blank(text) == 1) { return shabda_err_invalid_input(); }
 
     var language = load64(e + SHABDA_ENGINE_LANG);
     var dict = load64(e + SHABDA_ENGINE_DICT);
@@ -1050,15 +1043,15 @@ fn shabda_convert_streaming(e, text, callback_fp): i64 {
         var word = vec_get(words, i);
 
         if (streq(word, SHABDA_COMMA_PAUSE) == 1) {
-            var cev = vec_new();
-            vec_push(cev, _shabda_engine_silence(SHABDA_ENGINE_COMMA_DUR));
+            var cev = _shabda_vec_new();
+            _shabda_vec_push(cev, _shabda_engine_silence(SHABDA_ENGINE_COMMA_DUR));
             var cr = callptr(callback_fp, word, cev);
             i = i + 1;
             continue;
         }
         if (streq(word, SHABDA_PERIOD_PAUSE) == 1) {
-            var pev = vec_new();
-            vec_push(pev, _shabda_engine_silence(SHABDA_ENGINE_PERIOD_DUR));
+            var pev = _shabda_vec_new();
+            _shabda_vec_push(pev, _shabda_engine_silence(SHABDA_ENGINE_PERIOD_DUR));
             var pr = callptr(callback_fp, word, pev);
             i = i + 1;
             continue;

@@ -13,7 +13,7 @@
 #
 # CYRIUS STRING MODEL: strings are cstr byte pointers (NUL-terminated). Rust's
 # `.chars()` scalar iteration is replaced by a UTF-8 decoder (_shabda_utf8_next,
-# copied from shabdakosh detect.cyr) that walks code points. Output is built into
+# in error.cyr) that walks code points. Output is built into
 # a growable byte buffer (a "SB": a heap struct that owns a cstr + len + cap and
 # appends bytes / cstr literals / UTF-8-encoded code points) so we never touch the
 # Str<->cstr trap.
@@ -44,42 +44,6 @@ var SHABDA_EMPHASIS_START = "<emph>";
 var SHABDA_EMPHASIS_END   = "</emph>";
 
 # ================================================================
-# UTF-8 code-point decoder — verbatim from shabdakosh detect.cyr. Decodes one
-# code point at byte pointer p; writes the scalar to *out_cp; returns bytes
-# consumed (1..4), or 0 at the NUL terminator.
-# ================================================================
-fn _shabda_utf8_next(p, out_cp): i64 {
-    var b0 = load8(p);
-    var b1 = 0;
-    var b2 = 0;
-    var b3 = 0;
-    if (b0 == 0) { return 0; }
-    if (b0 < 128) { store64(out_cp, b0); return 1; }
-    if (b0 < 224) {
-        b1 = load8(p + 1);
-        if (b1 == 0) { store64(out_cp, b0); return 1; }
-        store64(out_cp, ((b0 & 31) << 6) | (b1 & 63));
-        return 2;
-    }
-    if (b0 < 240) {
-        b1 = load8(p + 1);
-        if (b1 == 0) { store64(out_cp, b0); return 1; }
-        b2 = load8(p + 2);
-        if (b2 == 0) { store64(out_cp, b0); return 1; }
-        store64(out_cp, ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63));
-        return 3;
-    }
-    b1 = load8(p + 1);
-    if (b1 == 0) { store64(out_cp, b0); return 1; }
-    b2 = load8(p + 2);
-    if (b2 == 0) { store64(out_cp, b0); return 1; }
-    b3 = load8(p + 3);
-    if (b3 == 0) { store64(out_cp, b0); return 1; }
-    store64(out_cp, ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63));
-    return 4;
-}
-
-# ================================================================
 # Growable cstr byte buffer ("SB"). Owns a NUL-terminated backing alloc.
 # ================================================================
 var SHABDA_SB_DATA = 0;
@@ -88,8 +52,8 @@ var SHABDA_SB_CAP  = 16;
 var SHABDA_SB_SIZE = 24;
 
 fn _shabda_sb_new_a(a): i64 {
-    var sb = alloc_via(a, SHABDA_SB_SIZE);
-    var buf = alloc_via(a, 16);
+    var sb = _shabda_alloc_a(a, SHABDA_SB_SIZE);
+    var buf = _shabda_alloc_a(a, 16);
     store8(buf, 0);
     store64(sb + SHABDA_SB_DATA, buf);
     store64(sb + SHABDA_SB_LEN, 0);
@@ -97,13 +61,9 @@ fn _shabda_sb_new_a(a): i64 {
     return sb;
 }
 
-# Ensure room for `extra` more bytes plus the NUL terminator. Returns 0, or -1 when
-# the larger buffer is refused.
-fn _shabda_sb_reserve(sb, extra): i64 {
-    return _shabda_sb_reserve_a(default_alloc(), sb, extra);
-}
-
-# _shabda_sb_reserve, with every allocation drawn from Allocator `a`.
+# Ensure room for `extra` more bytes plus the NUL terminator, growing through `a`. A
+# refused buffer ends the process (_shabda_alloc_a): through 3.2.0 the pushes stopped
+# there and the text went on cut short, as if that were all of it.
 fn _shabda_sb_reserve_a(a, sb, extra): i64 {
     var len = load64(sb + SHABDA_SB_LEN);
     var cap = load64(sb + SHABDA_SB_CAP);
@@ -111,15 +71,8 @@ fn _shabda_sb_reserve_a(a, sb, extra): i64 {
     if (need <= cap) { return 0; }
     var newcap = cap;
     while (newcap < need) { newcap = newcap * 2; }
-    var old = load64(sb + SHABDA_SB_DATA);
-    var buf = alloc_via(a, newcap);
-    # alloc returns 0 for a request over ALLOC_MAX (2 GiB) or on exhaustion, and an
-    # Allocator may refuse sooner. Leaving the old buffer in place keeps the SB usable
-    # at its current capacity; the caller sees a truncated build rather than a write
-    # through address 0. Through 3.1.1 this returned 0 here and every push wrote past
-    # the old buffer anyway; the pushes now stop on the -1.
-    if (buf == 0) { return 0 - 1; }
-    memcpy(buf, old, len);
+    var buf = _shabda_alloc_a(a, newcap);
+    memcpy(buf, load64(sb + SHABDA_SB_DATA), len);
     store8(buf + len, 0);
     store64(sb + SHABDA_SB_DATA, buf);
     store64(sb + SHABDA_SB_CAP, newcap);
@@ -128,7 +81,7 @@ fn _shabda_sb_reserve_a(a, sb, extra): i64 {
 
 # Append one raw byte.
 fn _shabda_sb_push_byte_a(a, sb, b): i64 {
-    if (_shabda_sb_reserve_a(a, sb, 1) < 0) { return 0; }
+    _shabda_sb_reserve_a(a, sb, 1);
     var data = load64(sb + SHABDA_SB_DATA);
     var len = load64(sb + SHABDA_SB_LEN);
     store8(data + len, b);
@@ -137,27 +90,20 @@ fn _shabda_sb_push_byte_a(a, sb, b): i64 {
     return 0;
 }
 
-# Append a NUL-terminated cstring.
-fn _shabda_sb_push_cstr_a(a, sb, s): i64 {
-    var n = strlen(s);
-    if (_shabda_sb_reserve_a(a, sb, n) < 0) { return 0; }
-    var data = load64(sb + SHABDA_SB_DATA);
-    var len = load64(sb + SHABDA_SB_LEN);
-    memcpy(data + len, s, n);
-    store8(data + len + n, 0);
-    store64(sb + SHABDA_SB_LEN, len + n);
-    return 0;
-}
-
-# Append `n` bytes from a raw pointer.
-fn _shabda_sb_push_bytes(sb, p, n): i64 {
-    if (_shabda_sb_reserve(sb, n) < 0) { return 0; }
+# Append raw bytes p[0..n) to sb.
+fn _shabda_sb_push_bytes_a(a, sb, p, n): i64 {
+    _shabda_sb_reserve_a(a, sb, n);
     var data = load64(sb + SHABDA_SB_DATA);
     var len = load64(sb + SHABDA_SB_LEN);
     memcpy(data + len, p, n);
     store8(data + len + n, 0);
     store64(sb + SHABDA_SB_LEN, len + n);
     return 0;
+}
+
+# Append a NUL-terminated cstring.
+fn _shabda_sb_push_cstr_a(a, sb, s): i64 {
+    return _shabda_sb_push_bytes_a(a, sb, s, strlen(s));
 }
 
 # UTF-8-encode a code point and append it.
@@ -204,21 +150,22 @@ fn _shabda_sb_last(sb): i64 {
 # ================================================================
 # Code-point predicates (mirror Rust char methods on the paths normalize uses).
 # ================================================================
-# Rust char::is_alphabetic. Covers the scripts this crate feeds: ASCII letters,
-# Latin-1/Extended accented letters, and — for the Hindi/Sanskrit (Devanagari) and
-# Arabic G2P engines — those scripts' letters + alphabetic combining marks. Rust's
-# Rust char::is_alphabetic() = Alphabetic = L* + Nl + Other_Alphabetic. normalize
-# keeps exactly the alphabetic code points, so matching this is load-bearing for
-# native-script convert (regression: dropping Devanagari/Arabic here made
-# "नमस्ते"/"كتاب" normalize to empty -> 0 events).
+# The code points that begin or make up a word: every letter (L*), the letter numbers
+# (Nl) and the vowel signs of the two mark-bearing scripts shabda converts. normalize
+# deletes what this and _shabda_is_mark leave out, so native-script conversion rests on
+# it (dropping Devanagari/Arabic here made "नमस्ते"/"كتاب" normalize to empty -> 0 events).
 #
-# L* and Nl come from the stdlib's Unicode 17 GeneralCategory table, so every
-# script is covered rather than the five ranges this used to hard-code (which
-# silently deleted Greek, Cyrillic, Hebrew, Thai, Han, Hangul ... from normalize
-# output). Other_Alphabetic is a derived property the table does not carry, so the
-# marks that belong to it stay listed by range below — Devanagari matras /
-# anusvara / visarga and Arabic harakat / shadda COUNT, while nukta (093C),
-# virama (094D), Vedic tone marks (0951..0954) and sukun (0652) do NOT.
+# L* and Nl come from the stdlib's Unicode GeneralCategory table, so every script is
+# covered rather than the five ranges this used to hard-code (which silently deleted
+# Greek, Cyrillic, Hebrew, Thai, Han, Hangul ... from normalize output). The vowel signs
+# are listed by range below: Devanagari matras / anusvara / visarga and Arabic harakat /
+# shadda count; nukta (093C), virama (094D), the Vedic tone marks (0951..0954) and sukun
+# (0652) are kept only inside a word, by _shabda_is_mark.
+#
+# This is narrower than Rust's char::is_alphabetic, the Alphabetic property, which the
+# stdlib has since cyrius 6.7.23 (unicode_is_alphabetic). The property also has the 130
+# enclosed letters (Ⓐ, 🅰), and with it "🅰at" was no longer read as the word "at"; the
+# rest it adds are marks, which a word keeps through _shabda_is_mark.
 fn _shabda_is_alpha(cp): i64 {
     # ASCII fast path — by far the hottest input, and it skips a binary search.
     if (cp >= 65 && cp <= 90) { return 1; }
@@ -230,7 +177,6 @@ fn _shabda_is_alpha(cp): i64 {
     if (gc <= GC_LO) { return 1; }
     if (gc == GC_NL) { return 1; }
 
-    # Other_Alphabetic, for the two mark-bearing scripts shabda converts.
     # Devanagari (U+0900..U+0963): matras + anusvara/visarga/chandrabindu.
     if (cp >= 0x0900 && cp <= 0x0963) {
         if (cp == 0x093C) { return 0; }                  # nukta (Mn, not alphabetic)
@@ -246,8 +192,8 @@ fn _shabda_is_alpha(cp): i64 {
 # 1 if `cp` is a combining mark (General Category Mn, Mc or Me). normalize keeps a mark
 # that follows a letter in the word: the Devanagari virama U+094D and nukta U+093C,
 # the Vedic accents, Arabic sukun U+0652, maddah / hamza U+0653..U+0655 and
-# superscript alef U+0670 are not Alphabetic, so through 3.1.2 normalize deleted
-# them. The rules read them: without the virama Sanskrit धर्मः became धरमः (every
+# superscript alef U+0670 are not in _shabda_is_alpha, so through 3.1.2 normalize
+# deleted them. The rules read them: without the virama Sanskrit धर्मः became धरमः (every
 # conjunct gained a vowel), and a nukta letter lost its nukta (NFC keeps ड़ as ड +
 # U+093C, U+0958..U+095F being composition exclusions).
 fn _shabda_is_mark(cp): i64 {
@@ -308,27 +254,6 @@ fn _shabda_to_lower_cp(cp): i64 {
     if (cp >= 65 && cp <= 90) { return cp + 32; }    # ASCII fast path
     if (cp < 128) { return cp; }
     return unicode_to_lower(cp);
-}
-
-# ================================================================
-# ASCII-lowercase copy of a cstring (Rust str::to_lowercase for the ASCII-only
-# words match_abbreviation / is_pronounceable_acronym pass it — those inputs are
-# ASCII, so ASCII folding matches Rust's Unicode folding on them).
-# ================================================================
-fn _shabda_lower_cstr_a(a, s): cstring {
-    var n = strlen(s);
-    var out = alloc_via(a, n + 1);
-    if (out == 0) { return ""; }
-    var i = 0;
-    var c = 0;
-    while (i < n) {
-        c = load8(s + i);
-        if (c >= 65 && c <= 90) { c = c + 32; }
-        store8(out + i, c);
-        i = i + 1;
-    }
-    store8(out + n, 0);
-    return out;
 }
 
 # cstr starts_with(prefix): 1 if s begins with the bytes of prefix.
@@ -521,22 +446,16 @@ fn _shabda_expand_number_token_a(a, sb, token): i64 {
         # Decimal: "3.14" -> "three point one four"
         var tlen = strlen(token);
         # integer_part = token[..dot], decimal_part = token[dot+1..]
-        var intbuf = alloc_via(a, dot + 1);
-        if (intbuf == 0) { return 0; }
-        memcpy(intbuf, token, dot);
-        store8(intbuf + dot, 0);
+        var intbuf = _shabda_copy_bytes_a(a, token, dot);
         var declen = tlen - dot - 1;
-        var decbuf = alloc_via(a, declen + 1);
-        if (decbuf == 0) { return 0; }
-        memcpy(decbuf, token + dot + 1, declen);
-        store8(decbuf + declen, 0);
+        var decbuf = token + dot + 1;
 
         if (strlen(intbuf) == 0) {
             _shabda_sb_push_cstr_a(a, sb, "zero");
         } else {
-            var ok = alloc_via(a, 8);
-            var v = _shabda_parse_u64(intbuf, ok);
-            if (load64(ok) == 1) {
+            var ok[8];
+            var v = _shabda_parse_u64(intbuf, &ok);
+            if (load64(&ok) == 1) {
                 _shabda_number_to_words_a(a, sb, v);
             } else {
                 _shabda_digits_to_words_a(a, sb, intbuf);
@@ -555,9 +474,9 @@ fn _shabda_expand_number_token_a(a, sb, token): i64 {
         }
         return 0;
     }
-    var ok2 = alloc_via(a, 8);
-    var v2 = _shabda_parse_u64(token, ok2);
-    if (load64(ok2) == 1) {
+    var ok2[8];
+    var v2 = _shabda_parse_u64(token, &ok2);
+    if (load64(&ok2) == 1) {
         _shabda_number_to_words_a(a, sb, v2);
     } else {
         _shabda_digits_to_words_a(a, sb, token);
@@ -609,15 +528,17 @@ fn _shabda_collect_number_a(a, cps, start, out_tok): i64 {
 # ================================================================
 # Decode a whole cstring into a vec of code points (Rust `text.chars().collect()`).
 # ================================================================
+# The vec is made with room for one code point a byte, which no text has more than: grown
+# by doubling, it left as much again behind in a heap that frees nothing.
 fn _shabda_decode_cps_a(a, text): i64 {
-    var cps = vec_new_a(a);
+    var cps = _shabda_vec_cap_a(a, strlen(text));
     var p = text;
-    var cp = alloc_via(a, 8);
-    var adv = _shabda_utf8_next(p, cp);
+    var cp[8];
+    var adv = _shabda_utf8_next(p, &cp);
     while (adv > 0) {
-        _shabda_vec_push_a(a, cps, load64(cp));
+        _shabda_vec_push_a(a, cps, load64(&cp));
         p = p + adv;
-        adv = _shabda_utf8_next(p, cp);
+        adv = _shabda_utf8_next(p, &cp);
     }
     return cps;
 }
@@ -724,8 +645,7 @@ fn _shabda_year_context_a(a, cps, start, j): i64 {
     while (b > 0 && _shabda_is_ascii_alpha(vec_get(cps, b - 1)) == 1) { b = b - 1; }
     var len = e - b;
     if (len == 0 || len > 9 || e == start) { return 0; }
-    var w = alloc_via(a, len + 1);
-    if (w == 0) { return 0; }
+    var w = _shabda_alloc_a(a, len + 1);
     var q = 0;
     while (q < len) { store8(w + q, _shabda_cp_lower_at(cps, b + q)); q = q + 1; }
     store8(w + len, 0);
@@ -787,8 +707,7 @@ fn _shabda_magnitude_after_a(a, cps, j): i64 {
     while (e < n && _shabda_is_ascii_alpha(vec_get(cps, e)) == 1) { e = e + 1; }
     var len = e - k;
     if (len < 7 || len > 8) { return 0 - 1; }
-    var buf = alloc_via(a, 9);
-    if (buf == 0) { return 0 - 1; }
+    var buf = _shabda_alloc_a(a, 9);
     var q = 0;
     while (q < len) { store8(buf + q, _shabda_cp_lower_at(cps, k + q)); q = q + 1; }
     store8(buf + len, 0);
@@ -804,24 +723,21 @@ fn _shabda_magnitude_after_a(a, cps, j): i64 {
 fn _shabda_currency_to_words_a(a, sb, tok, kind): i64 {
     var dot = strchr(tok, 46);
     var tlen = strlen(tok);
-    var ok = alloc_via(a, 8);
-    if (ok == 0) { return 0; }
+    var ok[8];
+    store64(&ok, 0);
     if (dot < 0 || tlen - dot - 1 > 2) {
         var whole = 0;
-        if (dot < 0) { whole = _shabda_parse_u64(tok, ok); }
+        if (dot < 0) { whole = _shabda_parse_u64(tok, &ok); }
         _shabda_expand_number_token_a(a, sb, tok);
         _shabda_sb_push_byte_a(a, sb, 32);
-        var one = (dot < 0) & (load64(ok) == 1) & (whole == 1);
+        var one = (dot < 0) & (load64(&ok) == 1) & (whole == 1);
         _shabda_sb_push_cstr_a(a, sb, _shabda_currency_unit(kind, 0, 1 - one));
         return 0;
     }
-    var ibuf = alloc_via(a, dot + 1);
-    if (ibuf == 0) { return 0; }
-    memcpy(ibuf, tok, dot);
-    store8(ibuf + dot, 0);
+    var ibuf = _shabda_copy_bytes_a(a, tok, dot);
     var units = 0;
-    if (dot > 0) { units = _shabda_parse_u64(ibuf, ok); }
-    if (dot > 0 && load64(ok) == 0) { _shabda_expand_number_token_a(a, sb, tok); return 0; }
+    if (dot > 0) { units = _shabda_parse_u64(ibuf, &ok); }
+    if (dot > 0 && load64(&ok) == 0) { _shabda_expand_number_token_a(a, sb, tok); return 0; }
     var cents = load8(tok + dot + 1) - 48;
     if (tlen - dot - 1 == 2) { cents = cents * 10 + (load8(tok + dot + 2) - 48); } else { cents = cents * 10; }
     if (units > 0 || cents == 0) {
@@ -855,23 +771,12 @@ fn _shabda_decade_plural_a(a, sb, cps, j): i64 {
     return j + 1;
 }
 
-# Append raw bytes p[0..n) to sb.
-fn _shabda_sb_push_bytes_a(a, sb, p, n): i64 {
-    if (_shabda_sb_reserve_a(a, sb, n) < 0) { return 0; }
-    var data = load64(sb + SHABDA_SB_DATA);
-    var len = load64(sb + SHABDA_SB_LEN);
-    memcpy(data + len, p, n);
-    store8(data + len + n, 0);
-    store64(sb + SHABDA_SB_LEN, len + n);
-    return 0;
-}
-
 # ================================================================
 # expand_numbers — public. (Rust expand_numbers)
 # ================================================================
 #must_use
 fn shabda_expand_numbers(text): cstring {
-    return _shabda_expand_numbers_a(default_alloc(), text);
+    return _shabda_expand_numbers_a(default_alloc(), _shabda_text(text));
 }
 
 # shabda_expand_numbers, with every allocation drawn from Allocator `a`.
@@ -890,8 +795,8 @@ fn _shabda_expand_numbers_a(a, text): cstring {
     var sb = _shabda_sb_new_a(a);
     var i = 0;
     var c = 0;
-    var tokslot = alloc_via(a, 8);
-    var ok = alloc_via(a, 8);
+    var tokslot[8];
+    var ok[8];
     var consumed = 0;
     var last = 0;
     while (i < n) {
@@ -917,8 +822,8 @@ fn _shabda_expand_numbers_a(a, text): cstring {
             i = i + 1;
             continue;
         }
-        consumed = _shabda_collect_number_a(a, cps, start, tokslot);
-        var tok = load64(tokslot);
+        consumed = _shabda_collect_number_a(a, cps, start, &tokslot);
+        var tok = load64(&tokslot);
         var j = start + consumed;
         last = _shabda_sb_last(sb);
         if (_shabda_sb_len(sb) != 0 && last != 32) {
@@ -929,9 +834,9 @@ fn _shabda_expand_numbers_a(a, text): cstring {
         var integer = (strchr(tok, 46) < 0);
         var plain = integer & (tlen == consumed);   # no '.', no grouping comma
         var v = 0;
-        store64(ok, 0);
-        if (integer == 1) { v = _shabda_parse_u64(tok, ok); }
-        var whole = integer & (load64(ok) == 1);    # an integer that fits, grouped or not
+        store64(&ok, 0);
+        if (integer == 1) { v = _shabda_parse_u64(tok, &ok); }
+        var whole = integer & (load64(&ok) == 1);    # an integer that fits, grouped or not
         var parsed = plain & whole;
         var s0 = _shabda_cp_lower_at(cps, j);
         var s1 = _shabda_cp_lower_at(cps, j + 1);
@@ -1041,33 +946,33 @@ fn _shabda_abbr_at(idx, out_expansion): cstring {
 # Tries to match an abbreviation at the start of `text` (a cstr word).
 # Returns bytes_consumed (>0) with *out_exp set to the expansion, or 0 = no match.
 fn _shabda_match_abbreviation_a(a, text, out_exp): i64 {
-    var lower = _shabda_lower_cstr_a(a, text);
+    var lower = _shabda_ascii_lower_a(a, text);
     var idx = 0;
     var abbr = 0;
-    var expslot = alloc_via(a, 8);
+    var expslot[8];
+    var cpo[8];
     var alen = 0;
     var afterc = 0;
-    abbr = _shabda_abbr_at(idx, expslot);
+    abbr = _shabda_abbr_at(idx, &expslot);
     while (abbr != 0) {
         if (_shabda_starts_with(lower, abbr) == 1) {
             alen = strlen(abbr);
             # after = text[abbr.len()..]; must be empty OR start with ws / non-alpha.
             afterc = load8(text + alen);
             if (afterc == 0) {
-                store64(out_exp, load64(expslot));
+                store64(out_exp, load64(&expslot));
                 return alen;
             }
             # Decode the first code point after the abbreviation.
-            var cpo = alloc_via(a, 8);
-            _shabda_utf8_next(text + alen, cpo);
-            var cpa = load64(cpo);
+            _shabda_utf8_next(text + alen, &cpo);
+            var cpa = load64(&cpo);
             if (_shabda_is_ws(cpa) == 1 || _shabda_is_alpha(cpa) == 0) {
-                store64(out_exp, load64(expslot));
+                store64(out_exp, load64(&expslot));
                 return alen;
             }
         }
         idx = idx + 1;
-        abbr = _shabda_abbr_at(idx, expslot);
+        abbr = _shabda_abbr_at(idx, &expslot);
     }
     store64(out_exp, 0);
     return 0;
@@ -1078,7 +983,7 @@ fn _shabda_match_abbreviation_a(a, text, out_exp): i64 {
 # collapses runs, drops leading/trailing ws, no empty tokens).
 # ================================================================
 fn _shabda_split_ws_a(a, text): i64 {
-    var words = vec_new_a(a);
+    var words = _shabda_vec_new_a(a);
     var cps = _shabda_decode_cps_a(a, text);
     var n = vec_len(cps);
     var i = 0;
@@ -1112,7 +1017,7 @@ fn _shabda_split_ws_a(a, text): i64 {
 # ================================================================
 #must_use
 fn shabda_expand_abbreviations(text): cstring {
-    return _shabda_expand_abbreviations_a(default_alloc(), text);
+    return _shabda_expand_abbreviations_a(default_alloc(), _shabda_text(text));
 }
 
 # shabda_expand_abbreviations, with every allocation drawn from Allocator `a`.
@@ -1132,7 +1037,7 @@ fn _shabda_expand_abbreviations_a(a, text): cstring {
     var sb = _shabda_sb_new_a(a);
     var i = 0;
     var word = 0;
-    var expslot = alloc_via(a, 8);
+    var expslot[8];
     var consumed = 0;
     while (i < n) {
         if (i > 0) { _shabda_sb_push_byte_a(a, sb, 32); }
@@ -1141,11 +1046,11 @@ fn _shabda_expand_abbreviations_a(a, text): cstring {
         if (i > 0) { prev_cap = _shabda_is_ascii_upper(load8(vec_get(words, i - 1))); }
         var next_cap = 1;                                  # the end of the text counts
         if (i + 1 < n) { next_cap = _shabda_word_starts_upper(vec_get(words, i + 1)); }
-        consumed = _shabda_match_abbreviation_a(a, word, expslot);
+        consumed = _shabda_match_abbreviation_a(a, word, &expslot);
         var dotted = 0;
         if (consumed == 0) { dotted = _shabda_dotted_initialism_len(word); }
         if (consumed > 0) {
-            var exp = load64(expslot);
+            var exp = load64(&expslot);
             var title = _shabda_abbr_is_title(exp);
             # e.g. and i.e. introduce what follows, so their period ends no sentence,
             # even before a capital ("rock, e.g. Elvis"); "etc. Then" can.
@@ -1210,43 +1115,21 @@ fn _shabda_dotted_initialism_len(word): i64 {
 # Acronyms. split_trailing_punct / is_acronym / is_pronounceable_acronym.
 # ================================================================
 
-# Splits trailing (non-alphanumeric) punctuation from a word. Writes the byte
-# offset where trailing punct begins to *out_end (i.e. core = word[..end],
-# trailing = word[end..]). (Rust split_trailing_punct)
-fn _shabda_split_trailing_punct_a(a, word, out_end): i64 {
-    # Decode into (cp, byte_offset) pairs, find the last run of non-alnum at the end.
-    var cps = vec_new_a(a);
-    var offs = vec_new_a(a);
-    var p = word;
-    var cpo = alloc_via(a, 8);
-    var adv = _shabda_utf8_next(p, cpo);
-    var off = 0;
-    while (adv > 0) {
-        _shabda_vec_push_a(a, cps, load64(cpo));
-        _shabda_vec_push_a(a, offs, off);
-        off = off + adv;
-        p = p + adv;
-        adv = _shabda_utf8_next(p, cpo);
-    }
-    var total = off;
-    var m = vec_len(cps);
+# The byte offset where a word's trailing (non-alphanumeric) punctuation begins:
+# core = word[..end], trailing = word[end..]. (Rust split_trailing_punct)
+fn _shabda_split_trailing_punct(word): i64 {
     # Rust: char_indices().rev().take_while(!alnum).last().map(|(i,_)| i)
-    #       .unwrap_or(word.len()). "end" = byte index of the FIRST char (scanning
-    # from the tail) in the maximal trailing non-alnum run; if no trailing punct,
-    # end = word.len().
-    var end = total;
-    var j = m - 1;
-    var stop = 0;
-    while (j >= 0 && stop == 0) {
-        if (_shabda_is_alnum(vec_get(cps, j)) == 0) {
-            end = vec_get(offs, j);
-            j = j - 1;
-        } else {
-            stop = 1;
-        }
+    #       .unwrap_or(word.len()): the end of the last alphanumeric character, 0 with none.
+    var end = 0;
+    var off = 0;
+    var cp[8];
+    var adv = _shabda_utf8_next(word, &cp);
+    while (adv > 0) {
+        off = off + adv;
+        if (_shabda_is_alnum(load64(&cp)) == 1) { end = off; }
+        adv = _shabda_utf8_next(word + off, &cp);
     }
-    store64(out_end, end);
-    return 0;
+    return end;
 }
 
 # Returns 1 if `word` (cstr) is an acronym: 3..=5 ASCII-uppercase letters.
@@ -1373,7 +1256,7 @@ fn _shabda_letter_onset(word, s, e): i64 {
 # 3.1.2 an acronym was a word whenever it started with a vowel or a consonant + vowel,
 # so IBM, ATM, ESPN, USA and CIA were read as words.
 fn _shabda_is_pronounceable_acronym_a(a, word): i64 {
-    var lower = _shabda_lower_cstr_a(a, word);
+    var lower = _shabda_ascii_lower_a(a, word);
     var n = strlen(lower);
     if (n == 0) { return 0; }
     var c0 = load8(lower);
@@ -1418,7 +1301,7 @@ fn _shabda_is_pronounceable_acronym_a(a, word): i64 {
 # ================================================================
 #must_use
 fn shabda_expand_acronyms(text): cstring {
-    return _shabda_expand_acronyms_a(default_alloc(), text);
+    return _shabda_expand_acronyms_a(default_alloc(), _shabda_text(text));
 }
 
 # shabda_expand_acronyms, with every allocation drawn from Allocator `a`.
@@ -1429,17 +1312,12 @@ fn _shabda_expand_acronyms_a(a, text): cstring {
     var sb = _shabda_sb_new_a(a);
     var i = 0;
     var word = 0;
-    var endslot = alloc_via(a, 8);
     while (i < n) {
         if (i > 0) { _shabda_sb_push_byte_a(a, sb, 32); }
         word = vec_get(words, i);
         # Split trailing punct: core = word[..end], trailing = word[end..].
-        _shabda_split_trailing_punct_a(a, word, endslot);
-        var end = load64(endslot);
-        var core = alloc_via(a, end + 1);
-        if (core == 0) { return _shabda_sb_cstr(sb); }
-        memcpy(core, word, end);
-        store8(core + end, 0);
+        var end = _shabda_split_trailing_punct(word);
+        var core = _shabda_copy_bytes_a(a, word, end);
         var trailing = word + end;
 
         if (_shabda_is_acronym(core) == 1) {
@@ -1488,23 +1366,17 @@ fn _shabda_is_latin_extended(cp): i64 {
 # foreign loan word; 0 otherwise. (Rust is_foreign_word)
 #must_use
 fn shabda_is_foreign_word(word): i64 {
-    return _shabda_is_foreign_word_a(default_alloc(), word);
-}
-
-# shabda_is_foreign_word, with every allocation drawn from Allocator `a`.
-#must_use
-fn _shabda_is_foreign_word_a(a, word): i64 {
-    var p = word;
-    var cpo = alloc_via(a, 8);
-    var adv = _shabda_utf8_next(p, cpo);
+    var p = _shabda_text(word);
+    var cpo[8];
+    var adv = _shabda_utf8_next(p, &cpo);
     var cp = 0;
     while (adv > 0) {
-        cp = load64(cpo);
+        cp = load64(&cpo);
         if (_shabda_is_alpha(cp) == 1 && _shabda_is_ascii_alpha(cp) == 0 && _shabda_is_latin_extended(cp) == 1) {
             return 1;
         }
         p = p + adv;
-        adv = _shabda_utf8_next(p, cpo);
+        adv = _shabda_utf8_next(p, &cpo);
     }
     return 0;
 }
@@ -1533,7 +1405,7 @@ fn _shabda_strip_cp(cp): i64 {
 # through. (Rust strip_diacritics)
 #must_use
 fn shabda_strip_diacritics(word): cstring {
-    return _shabda_strip_diacritics_a(default_alloc(), word);
+    return _shabda_strip_diacritics_a(default_alloc(), _shabda_text(word));
 }
 
 # shabda_strip_diacritics, with every allocation drawn from Allocator `a`.
@@ -1541,14 +1413,12 @@ fn shabda_strip_diacritics(word): cstring {
 fn _shabda_strip_diacritics_a(a, word): cstring {
     var sb = _shabda_sb_new_a(a);
     var p = word;
-    var cpo = alloc_via(a, 8);
-    var adv = _shabda_utf8_next(p, cpo);
-    var cp = 0;
+    var cpo[8];
+    var adv = _shabda_utf8_next(p, &cpo);
     while (adv > 0) {
-        cp = load64(cpo);
-        _shabda_sb_push_cp_a(a, sb, _shabda_strip_cp(cp));
+        _shabda_sb_push_cp_a(a, sb, _shabda_strip_cp(load64(&cpo)));
         p = p + adv;
-        adv = _shabda_utf8_next(p, cpo);
+        adv = _shabda_utf8_next(p, &cpo);
     }
     return _shabda_sb_cstr(sb);
 }
@@ -1624,7 +1494,7 @@ fn _shabda_normalize_token_into_a(a, token, sb): i64 {
 # spaces, apostrophes and hyphens) and collapses runs of spaces. (Rust normalize)
 #must_use
 fn shabda_normalize(text): cstring {
-    return _shabda_normalize_a(default_alloc(), text);
+    return _shabda_normalize_a(default_alloc(), _shabda_text(text));
 }
 
 # shabda_normalize, with every allocation drawn from Allocator `a`.
@@ -1681,7 +1551,7 @@ fn _shabda_normalize_a(a, text): cstring {
 # (Rust normalize_with_emphasis)
 #must_use
 fn shabda_normalize_with_emphasis(text): cstring {
-    return _shabda_normalize_with_emphasis_a(default_alloc(), text);
+    return _shabda_normalize_with_emphasis_a(default_alloc(), _shabda_text(text));
 }
 
 # shabda_normalize_with_emphasis, with every allocation drawn from Allocator `a`.
@@ -1707,10 +1577,7 @@ fn _shabda_normalize_with_emphasis_a(a, text): cstring {
         if (tlen >= 3 && load8(token) == 42 && load8(token + tlen - 1) == 42) {
             # inner = token[1..len-1].
             var ilen = tlen - 2;
-            var inner = alloc_via(a, ilen + 1);
-            if (inner == 0) { return _shabda_sb_cstr(sb); }
-            memcpy(inner, token + 1, ilen);
-            store8(inner + ilen, 0);
+            var inner = _shabda_copy_bytes_a(a, token + 1, ilen);
             # inner non-empty and all chars alphabetic.
             var icps = _shabda_decode_cps_a(a, inner);
             var im = vec_len(icps);
@@ -1777,8 +1644,8 @@ fn shabda_detect_intonation(text): i64 {
     # Rust str::trim_end — the Unicode White_Space property, not an ASCII subset.
     # A trailing U+00A0 or U+3000 used to hide the terminal '?' / '!' and make every
     # such sentence read as a Statement.
-    var n = strlen(text);
-    var end = n;
+    if (text == 0) { return SHABDA_STYPE_STATEMENT; }
+    var end = strlen(text);
     var m = shabda_ws_len_before(text, 0, end);
     while (m > 0) {
         end = end - m;

@@ -1,31 +1,34 @@
 #!/usr/bin/env bash
-# bench-history.sh — Run benchmarks and append results to history log
+# bench-history.sh — Run the benchmarks and append the results, in microseconds, to
+# benches/history.csv. Compare rows of one session only: the machine is not the same twice.
+#
+# Rewritten in 3.3.0. It was still the Rust crate's: it ran `cargo bench`, and there is no
+# Cargo.toml here any more.
 set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 HISTORY_FILE="benches/history.csv"
 TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 GIT_REV=$(git rev-parse --short HEAD 2>/dev/null || echo "uncommitted")
 
-# Create header if file doesn't exist
-if [ ! -f "$HISTORY_FILE" ]; then
-    echo "timestamp,git_rev,benchmark,time_us" > "$HISTORY_FILE"
-fi
+OUTPUT=$(cyrius bench tests/shabda.bcyr)
 
-# Run benchmarks and parse output
-cargo bench 2>&1 | grep -E "^\S.*time:" | while IFS= read -r line; do
-    bench_name=$(echo "$line" | awk '{print $1}')
-    # Extract the middle (estimate) value in microseconds
-    time_val=$(echo "$line" | grep -oP '\[\K[0-9.]+ [µmn]s' | head -2 | tail -1)
-    # Normalize to microseconds
-    num=$(echo "$time_val" | awk '{print $1}')
-    unit=$(echo "$time_val" | awk '{print $2}')
-    case "$unit" in
-        "ns") num=$(echo "$num / 1000" | bc -l) ;;
-        "ms") num=$(echo "$num * 1000" | bc -l) ;;
-        "µs") ;; # already in µs
-    esac
-    echo "${TIMESTAMP},${GIT_REV},${bench_name},${num}" >> "$HISTORY_FILE"
-done
+# A result line reads "  g2p_hello_world: 10.968us avg (min=10.968us max=10.968us) [5000 iters]".
+ROWS=$(printf '%s\n' "$OUTPUT" | awk -v stamp="$TIMESTAMP" -v rev="$GIT_REV" '
+    $1 ~ /:$/ && $3 == "avg" {
+        name = $1; sub(/:$/, "", name)
+        us = $2 + 0
+        if ($2 ~ /ns$/) { us = us / 1000 }
+        else if ($2 ~ /ms$/) { us = us * 1000 }
+        else if ($2 !~ /us$/) { us = us * 1000000 }
+        printf "%s,%s,%s,%.3f\n", stamp, rev, name, us
+    }')
+[ -n "$ROWS" ] || { echo "No results in the output of cyrius bench:"; printf '%s\n' "$OUTPUT"; exit 1; }
+
+mkdir -p benches
+[ -f "$HISTORY_FILE" ] || echo "timestamp,git_rev,benchmark,time_us" > "$HISTORY_FILE"
+printf '%s\n' "$ROWS" >> "$HISTORY_FILE"
 
 echo "Benchmarks recorded to $HISTORY_FILE"
-cat "$HISTORY_FILE" | column -t -s,
+printf '%s\n' "$ROWS"

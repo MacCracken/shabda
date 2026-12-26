@@ -1,0 +1,196 @@
+# scope.tcyr — the tables shabda keeps for the process, when the call that first
+# needed them ran inside an allocation scope (alloc_push, cyrius 6.7.19) that has
+# since closed: the heteronym rules, the English letter-to-sound rules and stress
+# lists, and the inventories, phonotactics and scripts varna builds at first use.
+#
+# The first use has to be the process's first, so this suite runs apart from the
+# others and its first two groups have to stay first. The first has a child of its own for
+# each case, so it leaves nothing built: the first use comes after a thread has started,
+# when no scope can be opened, and then alloc_reset takes back the whole default heap. The
+# second makes the first use inside a scope over an arena, closes it, resets the arena and
+# writes other data over all of it, then uses the library again. The last group does the
+# same with alloc_reset. Every expected value is written out here.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/svara.cyr"
+include "lib/varna.cyr"
+include "lib/shabdakosh.cyr"
+include "lib/thread.cyr"
+include "src/error.cyr"
+include "src/normalize.cyr"
+include "src/syllable.cyr"
+include "src/heteronym.cyr"
+include "src/ssml.cyr"
+include "src/rules.cyr"
+include "src/prosody.cyr"
+include "src/validate.cyr"
+include "src/engine.cyr"
+
+alloc_init();
+
+# 64 MB: an engine for each language fits, so the arena stays in one chunk and
+# _overwrite reaches every byte of it.
+var _AR_BYTES = 67108864;
+var _ar = arena_allocator(_AR_BYTES);
+
+# Reset the arena and write 0x5A over all of it.
+fn _overwrite(): i64 {
+    reset_via(_ar);
+    var p = alloc_via(_ar, _AR_BYTES - 64);
+    if (p == 0) { return 0; }
+    memset(p, 0x5A, _AR_BYTES - 64);
+    reset_via(_ar);
+    return 1;
+}
+
+# Close the scope and overwrite what it held; 1 when both were done.
+fn _close(): i64 {
+    if (alloc_pop() != 0) { return 0; }
+    return _overwrite();
+}
+
+# 1 when `text` converts on a new engine for `lang` to the phonemes `want`, as IPA.
+# The engine is new each time, as a caller that builds one per scope makes it.
+fn _says(lang, text, want): i64 {
+    var slot = alloc(8);
+    if (shabda_convert(shabda_g2p_new(lang), text, slot) != 0) { return 0; }
+    var ph = vec_new();
+    var i = 0;
+    while (i < vec_len(load64(slot))) {
+        var p = SvPhonemeEvent_phoneme(vec_get(load64(slot), i));
+        if (p != SVARA_PH_SILENCE) { vec_push(ph, p); }
+        i = i + 1;
+    }
+    return streq(shbdk_phonemes_to_ipa(ph), want);
+}
+
+# 1 when varna's inventory for `lang` lacks the phoneme `ph`, 0 when it has it.
+fn _lacks(lang, ph): i64 {
+    var v = vec_new();
+    vec_push(v, ph);
+    return vec_len(shabda_validate_phonemes_for(v, shabda_inventory_for(lang), lang));
+}
+
+# Every table the library keeps, each used once: how many of the checks came out wrong.
+fn _use_all(): i64 {
+    var bad = 0;
+    # the heteronym rules: "to lead" is /liːd/, "the lead" would be /lɛd/
+    if (_says(SHABDA_LANG_ENGLISH, "to lead", "tuliːd") == 0) { bad = bad + 1; }
+    # the letter-to-sound rules and the stress lists: a word no dictionary has
+    if (_says(SHABDA_LANG_ENGLISH, "moofation", "mufeɪʃən") == 0) { bad = bad + 1; }
+    if (_says(SHABDA_LANG_SPANISH, "sol", "sol") == 0) { bad = bad + 1; }
+    # an inventory per language: a phoneme it has, and one it lacks
+    if (_lacks(SHABDA_LANG_ENGLISH, SVARA_PH_FRIC_TH) != 0) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_ENGLISH, SVARA_PH_VOWEL_E) != 1) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_SPANISH, SVARA_PH_NASAL_PALATAL) != 0) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_SPANISH, SVARA_PH_FRIC_H) != 1) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_GERMAN, SVARA_PH_FRIC_PALATAL_C) != 0) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_GERMAN, SVARA_PH_APPROX_R) != 1) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_HINDI, SVARA_PH_PLOSIVE_RETRO_T) != 0) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_HINDI, SVARA_PH_VOWEL_CUP_V) != 1) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_ARABIC, SVARA_PH_FRIC_PHARYNGEAL_H) != 0) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_ARABIC, SVARA_PH_PLOSIVE_G) != 1) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_SANSKRIT, SVARA_PH_PLOSIVE_RETRO_D) != 0) { bad = bad + 1; }
+    if (_lacks(SHABDA_LANG_SANSKRIT, SVARA_PH_VOWEL_OPEN_E) != 1) { bad = bad + 1; }
+    # varna's phonotactics: six consonants end no English syllable
+    var run = vec_new();
+    vec_push(run, SVARA_PH_VOWEL_ASH);
+    var i = 0;
+    while (i < 6) { vec_push(run, SVARA_PH_PLOSIVE_T); i = i + 1; }
+    if (vec_len(shabda_validate_phonotactics(run, SHABDA_LANG_ENGLISH)) != 1) { bad = bad + 1; }
+    # varna's scripts
+    if (shabda_detect_language("hello") != SHABDA_LANG_ENGLISH) { bad = bad + 1; }
+    if (shabda_detect_language("привет") != 0 - 1) { bad = bad + 1; }
+    return bad;
+}
+
+# Empty the default heap and write 0x5A over what was on it.
+fn _reset_heap(): i64 {
+    var n = alloc_used() + 16777216;
+    alloc_reset();
+    var junk = alloc(n);
+    memset(junk, 0x5A, n);
+    return 0;
+}
+
+#ifdef CYRIUS_TARGET_LINUX
+fn _nothing(arg): i64 { return arg; }
+
+# The tables a conversion reads: how many of the checks came out wrong.
+fn _use_converting(): i64 {
+    var bad = 0;
+    if (_says(SHABDA_LANG_ENGLISH, "to lead", "tuliːd") == 0) { bad = bad + 1; }
+    if (_says(SHABDA_LANG_ENGLISH, "moofation", "mufeɪʃən") == 0) { bad = bad + 1; }
+    if (_says(SHABDA_LANG_SPANISH, "sol", "sol") == 0) { bad = bad + 1; }
+    if (_says(SHABDA_LANG_HINDI, "नम", "nəm") == 0) { bad = bad + 1; }
+    if (streq(shbdk_phonemes_to_ipa(shabda_english_rules("moofation")), "mufeɪʃən") == 0) { bad = bad + 1; }
+    if (shabda_heteronym_lookup("lead") == 0) { bad = bad + 1; }
+    return bad;
+}
+
+# Case `n` in a child with its stderr closed; the child's wait status, 0 when all was well.
+# (Linux: a fork, and the status read the way wait4 writes it there.)
+fn _in_child(n): i64 {
+    var status[8];
+    store64(&status, 0);
+    var pid = sys_fork();
+    if (pid == 0) {
+        sys_close(2);
+        var bad = 0;
+        if (n == 0) {
+            thread_join(thread_create(&_nothing, 0));
+            bad = _use_converting();
+            _reset_heap();
+            bad = bad + _use_converting();
+        } else {
+            var lang = 0;
+            while (lang < 6) { var _e = shabda_g2p_new(lang); lang = lang + 1; }
+            thread_join(thread_create(&_nothing, 0));
+            _reset_heap();
+            bad = _use_all();
+            _reset_heap();                       # what that first use built, if anything, is gone
+            bad = bad + _use_all();
+        }
+        sys_exit_group(bad);
+    }
+    if (sys_waitpid(pid, &status, 0) != pid) { return 0 - 1; }
+    return load64(&status) & 0xFFFF;
+}
+
+test_group("alloc_reset in a program that has started a thread");
+assert_eq(_in_child(0), 0, "conversions, first made after the thread, answer the same on new engines");
+assert_eq(_in_child(1), 0, "with an engine of each language made before it, so does everything else");
+#endif
+
+test_group("the kept tables outlive the scope they were first used in");
+assert_eq(alloc_push(_ar), 0, "scope open");
+assert_eq(_use_all(), 0, "the first use, inside the scope");
+assert_eq(_close(), 1, "scope closed, its memory overwritten");
+assert_eq(alloc_pop(), 0 - 1, "and it was the only one open");
+assert_eq(_use_all(), 0, "the same answers after it");
+
+test_group("the caller's own scopes stay open");
+# Two open, and one of the library's between them: it must close its own only.
+assert_eq(alloc_push(_ar), 0, "scope open");
+assert_eq(alloc_push(_ar), 0, "and a second");
+assert_eq(_use_all(), 0, "the same answers");
+assert_eq(alloc_pop(), 0, "the second is still open");
+assert_eq(alloc_pop(), 0, "and the first");
+assert_eq(alloc_pop(), 0 - 1, "and no other");
+# With all 16 open the library gets none, and must not close one of the caller's.
+var _depth = 0;
+while (alloc_push(_ar) == 0) { _depth = _depth + 1; }
+assert_eq(_depth, 16, "16 scopes open, the 17th refused");
+assert_eq(_use_all(), 0, "the same answers");
+while (alloc_pop() == 0) { _depth = _depth - 1; }
+assert_eq(_depth, 0, "all 16 were still open");
+assert_eq(_overwrite(), 1, "their memory overwritten");
+
+test_group("alloc_reset: a new engine starts again on the emptied heap");
+_reset_heap();
+assert_eq(_use_all(), 0, "the same answers after it");
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);
