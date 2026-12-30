@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.4.0] — 2026-12-30
+
+**Six times fewer words said wrong.** shabdakosh 3.4.0 has 22,985 words, 10,617 before. "heard" was "heerd", "eyes" was
+"ees", and "nothing" had the vowel of "not". In 31 texts that had no part in choosing the words, 1.2 % of the running words
+now have a wrong sound, from 7.4 %.
+
+- Requires **shabdakosh 3.4.0**. A manifest that names it beside shabda must move it too, or it keeps the old words.
+- No function is added or removed, and no signature changes. The English of 12,368 words changes: they come from the
+  dictionary, with its stress, and no longer from the letter rules. No other word does.
+- **A program grows by about 0.43 MB,** and `shabda_g2p_new` for English takes 22 ms where it took 8 ms, once for each
+  engine. A conversion takes the same: 62,300 instructions for "hello world" with either.
+- **1,712 assertions / 13 suites** (1,704).
+
+### Added
+
+- **`programs/pronounce.cyr` measures how often shabda says a word right,** against a list in the CMU dictionary's format:
+  words exactly right, words right without stress, the phoneme error rate, and the share of running words with a wrong
+  sound. It gives the figures of 3.1.3 again (46.46 % and 13.88 %, there 46.4 % and 13.9 %), which nobody could repeat before.
+  [docs/pronunciation.md](docs/pronunciation.md) has the scoring, the results and where the files come from.
+
 ## [3.3.0] — 2026-12-26
 
 **Cyrius 6.7.24, the newest shabdakosh, svara and varna, and a security audit.** varna 2.7.0 has the

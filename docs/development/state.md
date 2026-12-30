@@ -5,6 +5,10 @@
 
 ## Version
 
+**3.4.0** (2026-12-30): shabdakosh 3.4.0, with 22,985 words (10,617). 1.2 % of running words have a wrong sound, from
+7.4 %. No source change in the library beyond the version. `programs/pronounce.cyr` keeps the pronunciation measurement
+([docs/pronunciation.md](../pronunciation.md)). `shabda_g2p_new` takes 22 ms (8 ms), a program grows by 0.43 MB.
+
 **3.3.0** (2026-12-26): toolchain and dependency release, with a security audit. cyrius 6.7.24,
 shabdakosh 3.3.0, svara 3.15.0, varna 2.7.0, with hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0 coming in
 transitively. A minor because
@@ -83,7 +87,7 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
 - **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`). At 3.3.0, as at every bump since 3.1.0,
   `lib/` and `cyrius.lock` were regenerated from scratch, with `cyrius deps` run into an empty `lib/`
   and no lock: a resolve into the old ones leaves files behind that no leaf asks for any more.
-- **6.7.24 pin set** (3.3.0): shabdakosh 3.3.0, svara 3.15.0, varna 2.7.0, hisab 3.6.0, naad 2.3.6 and
+- **6.7.24 pin set** (3.4.0): shabdakosh 3.4.0, svara 3.15.0, varna 2.7.0, hisab 3.6.0, naad 2.3.6 and
   goonj 2.4.0 all pin exactly 6.7.24. svara's manifest supplies the hisab, naad and goonj versions.
   sakshi has no commit pin: it is the stdlib leaf.
 - **`cyrius tests` is gone** (removed in 6.7.12). Run every suite with `cyrius test tests`, or
@@ -244,7 +248,8 @@ keeps one engine per language (3.3.0) and also holds the audit's limits on event
 which `hostile.tcyr` holds; its header lists what it checks.
 It takes about 1 GB, and 4.3 GB under `--poison`, which reuses no memory: there it runs fewer cases.
 
-**Accuracy measurement** (3.1.3, and 3.2.0's stress) is not in the suites: the gold sets are the 10,617 CMUdict words of
+**Accuracy measurement** is not in the suites. `programs/pronounce.cyr` does it for English since 3.4.0
+([docs/pronunciation.md](../pronunciation.md)). The gold sets of 3.1.3, and of 3.2.0's stress, are the CMUdict words of
 shabdakosh's `data/cmudict-5k.txt` (English rules and stress, tuned on the even half and measured on the
 odd one) and varna's Swadesh lists (25 words per language, the independent check elsewhere). The 3.1.3
 CHANGELOG entry gives the method and the figures; rerun them before claiming an accuracy change.
@@ -306,7 +311,7 @@ default-heap form.
 
 ## Distlib bundle
 
-`cyrius distlib` → `dist/shabda.cyr` (v3.3.0). There is no `dist/shabda.deps` sidecar since
+`cyrius distlib` → `dist/shabda.cyr` (v3.4.0). There is no `dist/shabda.deps` sidecar since
 3.1.1. Module order is the `[lib].modules` list in `cyrius.cyml`. Consumers pull the bundle
 rather than rebuilding from `src/`.
 
@@ -326,7 +331,7 @@ against shabdakosh's in `tests/prosody.tcyr`) instead of reading `SHBDK_STRESS_*
 
 Direct, declared git+tag only in `cyrius.cyml` (no `path`; see Toolchain):
 
-- **shabdakosh** 3.3.0 (`dist/shabdakosh.cyr`) — pronunciation dictionary (`shbdk_*`). Its bundle needs svara and varna in scope; its sidecar lists `unicode`. It was declared `optional` and copied by hand from 3.0.2 through 3.2.0 ([ADR-0001](../adr/0001-shabdakosh-declared-optional.md)).
+- **shabdakosh** 3.4.0 (`dist/shabdakosh.cyr`) — pronunciation dictionary (`shbdk_*`). Its bundle needs svara and varna in scope; its sidecar lists `unicode`. It was declared `optional` and copied by hand from 3.0.2 through 3.2.0 ([ADR-0001](../adr/0001-shabdakosh-declared-optional.md)).
 - **svara** 3.15.0 (`dist/svara.cyr`) — `SVARA_PH_*` phonemes, `PhonemeEvent`, sequence/voice/render for `speak()`. Its sidecar lists `freelist` and `bayan`. Its manifest carries the hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0 git pins the whole chain folds; hisab sets the consumer floor at cyrius 6.7.23.
 - **varna** 2.7.0 (`dist/varna.cyr`) — phoneme inventories, phonotactics, script detection. Its sidecar lists `result` and `hashmap`. Its English inventory has all of shabda's English phonemes since 2.7.0, and its script ranges come from Unicode's Script_Extensions, which is why `shabda_detect_language` also asks for a letter that no other script holds.
 - **Lock**: 6 commit pins (shabdakosh, svara, varna, hisab, naad, goonj) plus a `cyrius 6.7.24` toolchain row; 68 hashed files.

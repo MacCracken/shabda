@@ -1,6 +1,6 @@
 # shabda
 
-[![version](https://img.shields.io/badge/version-3.3.0-blue.svg)](VERSION)
+[![version](https://img.shields.io/badge/version-3.4.0-blue.svg)](VERSION)
 [![license](https://img.shields.io/badge/license-GPL--3.0--only-green.svg)](LICENSE)
 [![language](https://img.shields.io/badge/language-CYRIUS-orange.svg)](cyrius.cyml)
 
@@ -186,14 +186,14 @@ Regenerate it with `cyrius distlib`.
 
 Direct dependencies (git+tag):
 
-- **shabdakosh** 3.3.0 — pronunciation dictionary (`shbdk_*`; dict lookup, ARPABET/IPA, heteronym pronunciations, lexical stress).
+- **shabdakosh** 3.4.0 — pronunciation dictionary (`shbdk_*`; dict lookup, ARPABET/IPA, heteronym pronunciations, lexical stress).
 - **svara** 3.15.0 — `SVARA_PH_*` phoneme identities, `PhonemeEvent`, and the sequence/voice/render surface for `speak()`. Brings hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0.
 - **varna** 2.7.0 — phoneme inventories, phonotactics, and script detection (self-contained on the stdlib folds).
 
 ## Tests & Benchmarks
 
-- **1,704 assertions** across 13 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (394), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), hostile (213, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
-- **Benchmarks** (`tests/shabda.bcyr`, x86_64, cyrius 6.7.24, fastest of 24 on a busy machine): `g2p_hello_world` 10.0 µs, `g2p_sentence` 48.6 µs, `g2p_sentence_arena` (through `shabda_convert_a`) 44.7 µs, `speak_hello` 3.41 ms, `speak_sentence` 10.7 ms, `dict_english_construction` 14.6 ms, `dict_lookup_hit` 148 ns, `dict_lookup_miss` 158 ns. Figures from different sessions on this machine can differ by a factor of 2 with its load; compare builds only within one session (see `docs/development/state.md`).
+- **1,712 assertions** across 13 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), hostile (213, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
+- **Benchmarks** (`tests/shabda.bcyr`, x86_64, cyrius 6.7.24, fastest of 24 on a busy machine): `g2p_hello_world` 10.0 µs, `g2p_sentence` 48.6 µs, `g2p_sentence_arena` (through `shabda_convert_a`) 44.7 µs, `speak_hello` 3.41 ms, `speak_sentence` 10.7 ms, `dict_english_construction` 14.6 ms (about 2.5 times that since 3.4.0, with shabdakosh's larger list), `dict_lookup_hit` 148 ns, `dict_lookup_miss` 158 ns. Figures from different sessions on this machine can differ by a factor of 2 with its load; compare builds only within one session (see `docs/development/state.md`).
 
 ## Consumers
 

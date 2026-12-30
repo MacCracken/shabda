@@ -11,42 +11,20 @@ accuracy, not by what the Rust original did ([ADR-0002](../adr/0002-accuracy-ove
 and a conversion allocates only through the Allocator it is given (`tests/allocator.tcyr`). Agents
 judge speech by numbers and write WAV files; listening is the maintainer's.
 
-Numbers marked 2026-12-22 come from scratch programs on a busy machine. They are counts and lengths,
-which a busy machine does not change. The running text was 15 public-domain books, mostly older
-novels, 1.93 million words, so modern and technical text will differ.
+Numbers marked 2026-12-22 come from scratch programs, on 15 public-domain books, mostly older novels, 1.93 million words.
+Since 3.4.0 `programs/pronounce.cyr` measures ([docs/pronunciation.md](../pronunciation.md)), on 31 more varied texts.
 
 ## Start here
 
-### 1. Keep the pronunciation measurement in the repository
-
-**Wrong today.** The CHANGELOG says the English rules get 46.4 % of unseen words right, with 13.9 %
-of phonemes wrong. The program behind it is not in the repository, so nobody can repeat it or see
-whether a change helps. And nothing measures running text, which is what a listener hears.
-
-**Approach.** One development program that reads a dictionary in CMUdict's format and a file of word
-counts, and prints four numbers: words exactly right; words right without stress; the phoneme error
-rate (edit distance to the nearest listed pronunciation); and the share of running words said wrong.
-These are [the usual definitions](https://arxiv.org/abs/2004.06338), so the result can be set beside
-published ones. Neither file is shipped. The counts can be made from public-domain texts.
-
-**First step.** Write `programs/pronounce.cyr` (the folder is new) around `shabda_convert_with` and
-shabdakosh's `shbdk_phoneme_to_arpabet`. Run it on the words at odd positions in shabdakosh's list,
-with the dictionary switched off. There is no call for that: `shabda_g2p_new` puts the English
-dictionary in the engine, so store an empty one (`shbdk_dict_new()`) at `SHABDA_ENGINE_DICT`.
-
-**Done when** it gives 46.4 % and 13.9 % there, and `docs/` records the split, the scoring rule and
-today's baseline (2026-12-22): of 12,000 words missing from the dictionary, 47.3 % exactly right and
-53.2 % without stress; about 6.6 % of running words with a wrong sound. That last figure counts "mr"
-and "mrs" without their full stop, about 0.3 points.
-
-### 2. Say regular inflections from the dictionary's own words
+### 1. Say regular inflections from the dictionary's own words
 
 **Wrong today.** Many missing words are plain inflections of words that are there. The rules guess
-them from their spelling and say "eyes" as `IY S`, "days" as `D EY S` and "opened" as `OW P IY N D`.
-Of the running words, 17.6 % are missing here but present in the full CMU dictionary. Taking off -s,
--'s, -ed, -ing or -ly reaches a word we have in 8.4 % of all running words, and a first version said
-7.4 % exactly right (2026-12-22). This stays useful when shabdakosh's list grows, because no list
-has every form.
+them from their spelling and said "eyes" as `IY S`, "days" as `D EY S` and "opened" as `OW P IY N D` until the
+list had them.
+**It is worth less than it was.** shabdakosh 3.4.0 has the common forms. 4.7 % of running words are missing from it, 0.8 %
+are an inflection of a word it has, and 0.3 % are such a form that is said wrong today (2026-12-30; before the larger list,
+7.4 % came out right this way). What is left is rare forms ("tribes", "peasants", "subscribers"), which no list has all of,
+and the possessives of names ("Ross's").
 
 **Approach.** Before the spelling rules, look the stem up. Put back a dropped e, undouble a
 consonant, turn i back into y. Then add the ending by its sound: -s is S after a voiceless sound, Z
@@ -67,6 +45,21 @@ in the dictionary changes.
 **Source:** [the full
 dictionary](https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict), 126,052
 different words.
+
+### 2. An error when the memory runs out
+
+**Wrong today.** Whatever Allocator a conversion is given, a refused allocation ends the whole process with status 1. For a
+game that lets a figure speak, that ends the game. kiran 2.0.0 asks for an error and has a stand-in until then
+([the issue](issues/2026-12-30-a-refused-allocation-ends-the-game.md)).
+
+**First step.** Choose how the refusal travels. Some 330 calls in `src/` rely on memory being there, and the helpers in
+`src/error.cyr` are the one place they all go through. Either every caller passes the refusal on, or the conversion's
+Allocator is wrapped in one that notes the first refusal and serves the rest from a small reserve, and the loops over words
+stop at the note.
+
+**Done when** `shabda_convert_a` and `shabda_convert_with_a` return an error for a refusal at every single allocation of a
+set of texts, tried one by one, with nothing written outside their buffers; `shabda_g2p_new` does so too or says why not; and
+no conversion that has its memory changes.
 
 ## Waiting
 
@@ -147,7 +140,7 @@ its measurement. Still open, each with what it waits for:
 ### A trained letter-to-sound model for English
 
 Waits for the measurement to show more than 2 % of running words still wrong after shabdakosh's list
-has grown and the inflections are in. Those two fix most wrong words exactly and cost less.
+has grown and the inflections are in. It shows 1.2 % with the list alone (2026-12-30), so this is not needed now. Those two fix most wrong words exactly and cost less.
 
 The rules get 46.4 % of unseen words, and a word costs 17 to 22 µs; most errors left are stress
 guesses. Decision trees trained in a scratch program on the same split (2026-12-22) reached 52.6 %

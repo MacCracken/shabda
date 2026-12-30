@@ -920,5 +920,11 @@ assert_eq(_ev_hash(DSTREAM), _ev_hash(_conv(g_en, "photograph")), "the same even
 test_group("3.2.0: the dictionary's stress through convert_with_a");
 _check_a(ar, en_a, "Please record the photograph of a record.", o_def, "dictionary stress and a heteronym's variant");
 
+test_group("3.4.0: words the dictionary had not, and the rules said wrong");
+assert_streq(_ipa_of(g_en, "heard"), "hɜd", "heard: /hɜːd/ (was heerd)");
+assert_streq(_ipa_of(g_en, "eyes"), "aɪz", "eyes: /aɪz/ (was ees)");
+assert_streq(_ipa_of(g_en, "nothing"), "nʌθɪŋ", "nothing: /ˈnʌθɪŋ/ (had the vowel of not)");
+assert_streq(_ipa_of(g_en, "falling"), "fɔlɪŋ", "falling: the vowel of fall");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);
