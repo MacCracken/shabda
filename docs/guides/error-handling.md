@@ -51,7 +51,8 @@ each of them whole.
 
 - A function that has no error to return ends the process, with a line on stderr and status 1: `shabda_normalize`,
   `shabda_syllabify`, `shabda_ssml_parse`, the validators, and the constructors and builders.
-- `shabda_g2p_new` can crash. It loads shabdakosh's dictionary, which does not look at what it is given. Make the engines
-  when the program starts.
+- `shabda_g2p_new` returns 0 when it is refused its 16 bytes. The first engine also makes the tables that all of them
+  share, on a heap of their own. When the system refuses that, the process ends. Make the engines when the program
+  starts.
 - `shabda_speak` can crash as well, in svara, which renders the sound. A program that must not end converts with
   `shabda_convert_a` and renders by itself.

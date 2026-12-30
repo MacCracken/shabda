@@ -5,6 +5,11 @@
 
 ## Version
 
+**3.6.0** (2026-12-30): an engine loads no dictionary. A conversion decodes the entry of each English word from shabdakosh
+3.5.0's packed data into its own Allocator (`_shabda_engine_entry_a`). `shabda_g2p_dictionary` loads it for a program that
+asks, and the engine uses it from then on. 20.0 → 5.7 MB in use, 33 → 1 ms to the first conversion, 5 % more
+instructions for a conversion. No event changes over 26,108 lines. `tests/dictionary.tcyr` is new.
+
 **3.5.0** (2026-12-30): a conversion whose memory is refused returns `shabda_err_out_of_memory()`; it ended the process
 ([ADR-0003](../adr/0003-a-refusal-is-noted-not-passed-on.md)). No event changes over 26,040 lines in six languages.
 `tests/refused.tcyr` is new. Not covered: `shabda_g2p_new` (shabdakosh's dictionary; 189 of 198 refusals tried there were
@@ -92,7 +97,7 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
 - **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`). At 3.3.0, as at every bump since 3.1.0,
   `lib/` and `cyrius.lock` were regenerated from scratch, with `cyrius deps` run into an empty `lib/`
   and no lock: a resolve into the old ones leaves files behind that no leaf asks for any more.
-- **6.7.24 pin set** (3.4.0): shabdakosh 3.4.0, svara 3.15.0, varna 2.7.0, hisab 3.6.0, naad 2.3.6 and
+- **6.7.24 pin set** (3.6.0): shabdakosh 3.5.0, svara 3.15.0, varna 2.7.0, hisab 3.6.0, naad 2.3.6 and
   goonj 2.4.0 all pin exactly 6.7.24. svara's manifest supplies the hisab, naad and goonj versions.
   sakshi has no commit pin: it is the stdlib leaf.
 - **`cyrius tests` is gone** (removed in 6.7.12). Run every suite with `cyrius test tests`, or
@@ -137,8 +142,7 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
   then calls `alloc_reset` must have made its engines before the thread. An engine is not a kept
   table: one made inside a scope goes with it.
 - **A refused allocation is an error of the conversion** (3.5.0, ADR-0003), and ends the process with status 1 in the
-  functions that have no error to return. svara's in `shabda_speak` and shabdakosh's in `shabda_g2p_new` give an error
-  code or a fault. The README's *Text from outside* says what a text costs.
+  functions that have no error to return. svara's in `shabda_speak` give an error code or a fault. The README's *Text from outside* says what a text costs.
 
 ## Port decisions (Rust → Cyrius)
 
@@ -317,7 +321,7 @@ default-heap form.
 
 ## Distlib bundle
 
-`cyrius distlib` → `dist/shabda.cyr` (v3.5.0). There is no `dist/shabda.deps` sidecar since
+`cyrius distlib` → `dist/shabda.cyr` (v3.6.0). There is no `dist/shabda.deps` sidecar since
 3.1.1. Module order is the `[lib].modules` list in `cyrius.cyml`. Consumers pull the bundle
 rather than rebuilding from `src/`.
 
@@ -337,7 +341,7 @@ against shabdakosh's in `tests/prosody.tcyr`) instead of reading `SHBDK_STRESS_*
 
 Direct, declared git+tag only in `cyrius.cyml` (no `path`; see Toolchain):
 
-- **shabdakosh** 3.4.0 (`dist/shabdakosh.cyr`) — pronunciation dictionary (`shbdk_*`). Its bundle needs svara and varna in scope; its sidecar lists `unicode`. It was declared `optional` and copied by hand from 3.0.2 through 3.2.0 ([ADR-0001](../adr/0001-shabdakosh-declared-optional.md)).
+- **shabdakosh** 3.5.0 (`dist/shabdakosh.cyr`) — pronunciation dictionary (`shbdk_*`). Its bundle needs svara and varna in scope; its sidecar lists `unicode`. It was declared `optional` and copied by hand from 3.0.2 through 3.2.0 ([ADR-0001](../adr/0001-shabdakosh-declared-optional.md)).
 - **svara** 3.15.0 (`dist/svara.cyr`) — `SVARA_PH_*` phonemes, `PhonemeEvent`, sequence/voice/render for `speak()`. Its sidecar lists `freelist` and `bayan`. Its manifest carries the hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0 git pins the whole chain folds; hisab sets the consumer floor at cyrius 6.7.23.
 - **varna** 2.7.0 (`dist/varna.cyr`) — phoneme inventories, phonotactics, script detection. Its sidecar lists `result` and `hashmap`. Its English inventory has all of shabda's English phonemes since 2.7.0, and its script ranges come from Unicode's Script_Extensions, which is why `shabda_detect_language` also asks for a letter that no other script holds.
 - **Lock**: 6 commit pins (shabdakosh, svara, varna, hisab, naad, goonj) plus a `cyrius 6.7.24` toolchain row; 68 hashed files.

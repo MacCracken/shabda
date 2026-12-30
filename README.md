@@ -1,6 +1,6 @@
 # shabda
 
-[![version](https://img.shields.io/badge/version-3.5.0-blue.svg)](VERSION)
+[![version](https://img.shields.io/badge/version-3.6.0-blue.svg)](VERSION)
 [![license](https://img.shields.io/badge/license-GPL--3.0--only-green.svg)](LICENSE)
 [![language](https://img.shields.io/badge/language-CYRIUS-orange.svg)](cyrius.cyml)
 
@@ -22,7 +22,7 @@ phoneme-inventory validation.
 
 ## Features
 
-- **G2P pipeline** — normalize → dictionary lookup (shabdakosh, 10k+ entries) / letter-to-sound rules fallback → syllabify (Maximal Onset Principle) → prosody → svara `PhonemeEvent`s. One call, `shabda_convert`.
+- **G2P pipeline** — normalize → dictionary lookup (shabdakosh, 22,985 words) / letter-to-sound rules fallback → syllabify (Maximal Onset Principle) → prosody → svara `PhonemeEvent`s. One call, `shabda_convert`.
 - **Languages** — English (dictionary + rules) and Spanish / German / Hindi / Arabic / Sanskrit (rules; native scripts + romanized fallback). `shabda_detect_language` picks a language from script. The English letter-to-sound rules are NRL's (1976), tuned on CMUdict; every language's rules use the phonemes its phonology has (3.1.3, measured against gold data in the CHANGELOG).
 - **Normalization** — abbreviation expansion (Dr.→doctor), acronym heuristic (NASA→word, FBI→spelled out), number-to-words (42→"forty two"), foreign-word diacritic detection, and emphasis markers (ALL-CAPS / `*asterisk*`).
 - **Prosody & SSML** — dictionary stress (CMUdict's digits, through shabdakosh) and English / syllable-weight stress rules for other words, emphasis, speaking-rate clamp (50–300 WPM), a `TimingProfile` for independent vowel/consonant/pause scaling, intonation mapping, and an SSML subset (`<break>`, `<emphasis>`, `<prosody>`) via `shabda_convert_ssml`.
@@ -51,7 +51,7 @@ out-param convention: they return a packed shabda error (`0 == ok`) and write th
 result vec to a caller-provided slot. `shabda_convert` writes the events vec.
 
 ```cyrius
-# Build an engine for a language (English loads the shabdakosh dictionary).
+# Build an engine for a language. It loads nothing: a conversion looks its words up in the program.
 var g = shabda_g2p_new(SHABDA_LANG_ENGLISH);
 
 # Convert text -> vec of svara PhonemeEvents (out-param convention).
@@ -103,8 +103,7 @@ caller's to limit, because a text costs what it asks for:
   holds: 268,435,456 of them, 101 minutes at 44.1 kHz. A text just short of that takes several
   gigabytes.
 - **A conversion whose memory is refused returns `shabda_err_out_of_memory()`** (3.5.0), so an arena can be the limit.
-  Not covered are what svara allocates in `shabda_speak` and shabdakosh in `shabda_g2p_new`: a refusal there gives an
-  error code or a fault. [The guide on errors](docs/guides/error-handling.md) has the rest.
+  Not covered is what svara allocates in `shabda_speak`: a refusal there gives an error code or a fault. [The guide on errors](docs/guides/error-handling.md) has the rest.
 - **An SSML document sets its own pauses.** One `<break>` can ask for 49 days. `shabda_convert_ssml`
   gives the event it asks for; add up the durations before rendering a document that comes from
   outside. (`shabda_speak` takes plain text, and counts by itself.)
@@ -130,7 +129,7 @@ Normalize (src/normalize.cyr)
     v
 G2P core (src/engine.cyr)
     |-- heteronym check          (src/heteronym.cyr — context-based)
-    |-- dictionary lookup        (shabdakosh, 10k+ entries)
+    |-- dictionary lookup        (shabdakosh, 22,985 words)
     |-- foreign-word detection   (strip diacritics, retry)
     |-- letter-to-sound rules    (src/rules.cyr — per-language fallback)
     v
@@ -185,14 +184,14 @@ Regenerate it with `cyrius distlib`.
 
 Direct dependencies (git+tag):
 
-- **shabdakosh** 3.4.0 — pronunciation dictionary (`shbdk_*`; dict lookup, ARPABET/IPA, heteronym pronunciations, lexical stress).
+- **shabdakosh** 3.5.0 — pronunciation dictionary (`shbdk_*`; dict lookup, ARPABET/IPA, heteronym pronunciations, lexical stress).
 - **svara** 3.15.0 — `SVARA_PH_*` phoneme identities, `PhonemeEvent`, and the sequence/voice/render surface for `speak()`. Brings hisab 3.6.0 / naad 2.3.6 / goonj 2.4.0.
 - **varna** 2.7.0 — phoneme inventories, phonotactics, and script detection (self-contained on the stdlib folds).
 
 ## Tests & Benchmarks
 
-- **1,753 assertions** across 14 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), refused (40, every allocation of 25 texts refused in turn), hostile (214, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
-- **Benchmarks** (`tests/shabda.bcyr`, x86_64, cyrius 6.7.24, fastest of 24 on a busy machine): `g2p_hello_world` 10.0 µs, `g2p_sentence` 48.6 µs, `g2p_sentence_arena` (through `shabda_convert_a`) 44.7 µs, `speak_hello` 3.41 ms, `speak_sentence` 10.7 ms, `dict_english_construction` 14.6 ms (about 2.5 times that since 3.4.0, with shabdakosh's larger list), `dict_lookup_hit` 148 ns, `dict_lookup_miss` 158 ns. Figures from different sessions on this machine can differ by a factor of 2 with its load; compare builds only within one session (see `docs/development/state.md`).
+- **1,797 assertions** across 15 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), refused (40, every allocation of 25 texts refused in turn), dictionary (44, an engine with and without the dictionary loaded), hostile (214, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
+- **Benchmarks** (`tests/shabda.bcyr`, x86_64, cyrius 6.7.24, fastest of 24 on a busy machine): `g2p_hello_world` 10.0 µs, `g2p_sentence` 48.6 µs, `g2p_sentence_arena` (through `shabda_convert_a`) 44.7 µs, `speak_hello` 3.41 ms, `speak_sentence` 10.7 ms, `dict_english_construction` 14.6 ms (no engine does it since 3.6.0), `dict_lookup_hit` 148 ns, `dict_lookup_miss` 158 ns. Figures from different sessions on this machine can differ by a factor of 2 with its load; compare builds only within one session (see `docs/development/state.md`).
 
 ## Consumers
 

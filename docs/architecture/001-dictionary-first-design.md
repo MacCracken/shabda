@@ -12,7 +12,8 @@ English pronunciation is highly irregular. A purely rule-based system achieves ~
 
 Use a **dictionary-first, rules-as-fallback** architecture:
 
-1. Look up every word in shabdakosh's 10,000+ entry dictionary (O(1) via HashMap)
+1. Look up every word in shabdakosh's dictionary (22,985 words; since 3.6.0 straight from its packed data, through a perfect
+   hash, and in memory only for a program that asks for it)
 2. Only if the dictionary misses, apply the rule engine
 3. User overlay entries take highest precedence
 

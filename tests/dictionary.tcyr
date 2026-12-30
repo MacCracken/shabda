@@ -1,0 +1,213 @@
+# tests/dictionary.tcyr: an engine that has no dictionary in memory (3.6.0).
+#
+# A conversion decodes the entry of each word from the packed data into its own Allocator.
+# The dictionary is loaded when a program asks for it, and then the conversions use it. Held
+# here: both say the same of every word; a new engine takes next to nothing; the dictionary
+# that is asked for is the whole one, one for each engine, and outlives an allocation scope;
+# and threads may ask for it, and convert, at once.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/svara.cyr"
+include "lib/varna.cyr"
+include "lib/shabdakosh.cyr"
+include "lib/thread.cyr"
+include "src/error.cyr"
+include "src/normalize.cyr"
+include "src/syllable.cyr"
+include "src/heteronym.cyr"
+include "src/ssml.cyr"
+include "src/rules.cyr"
+include "src/prosody.cyr"
+include "src/validate.cyr"
+include "src/engine.cyr"
+
+alloc_init();
+
+fn ev_hash(events): i64 {
+    var h = 1469598103934665603;
+    var n = vec_len(events);
+    var i = 0;
+    while (i < n) {
+        var ev = vec_get(events, i);
+        h = (h ^ SvPhonemeEvent_phoneme(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_duration(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_stress(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_tone(ev)) * 1099511628211;
+        i = i + 1;
+    }
+    return (h ^ n) * 1099511628211;
+}
+# What engine `e` makes of `text`, as one number; the error when it makes nothing.
+fn says_a(al, e, text): i64 {
+    var slot[8];
+    var err = shabda_convert_a(al, e, text, &slot);
+    if (err != 0) { return err; }
+    return ev_hash(load64(&slot));
+}
+
+# ================================================================
+test_group("a new engine");
+var warm = shabda_g2p_new(SHABDA_LANG_ENGLISH);      # makes the tables that are made once
+var u = alloc_used();
+var LIGHT = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+assert_eq(alloc_used() - u, SHABDA_ENGINE_SIZE, "takes its own 16 bytes");
+assert_eq(load64(LIGHT + SHABDA_ENGINE_DICT), 0, "and loads nothing");
+var AL = arena_allocator(1048576);
+u = alloc_used();
+assert_neq(says_a(AL, LIGHT, "I heard nothing, and closed my eyes."), 0, "it speaks");
+assert_eq(load64(LIGHT + SHABDA_ENGINE_DICT), 0, "and has still loaded nothing");
+assert_eq(alloc_used() - u, 0, "nor taken anything but from its Allocator");
+
+# ================================================================
+test_group("the dictionary, when it is asked for");
+var FULL = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+var D = shabda_g2p_dictionary(FULL);
+assert_eq(shbdk_dict_len(D), shbdk_static_len(), "is the whole one");
+assert_eq(shabda_g2p_dictionary(FULL), D, "the next call gives the same");
+assert_eq(shabda_g2p_dictionary_mut(FULL), D, "and so does the other name");
+assert_neq(shabda_g2p_dictionary(warm), D, "another engine has its own");
+assert_eq(load64(LIGHT + SHABDA_ENGINE_DICT), 0, "and one that was not asked has none");
+var ES = shabda_g2p_new(SHABDA_LANG_SPANISH);
+assert_eq(shbdk_dict_len(shabda_g2p_dictionary(ES)), 0, "Spanish has an empty one");
+
+# ================================================================
+test_group("loaded or not, every word is said the same");
+var KEYS = map_keys(shbdk_dict_entries(D));
+var N = vec_len(KEYS);
+var WORDS = alloc(N * 8);
+var i = 0;
+while (i < N) { store64(WORDS + i * 8, str_cstr(vec_get(KEYS, i))); i = i + 1; }
+fn differ(prefix: cstring): i64 {
+    var text[128];
+    var bad = 0;
+    var p = strlen(prefix);
+    memcpy(&text, prefix, p);
+    var k = 0;
+    while (k < N) {
+        var w = load64(WORDS + k * 8);
+        memcpy(&text + p, w, strlen(w) + 1);
+        reset_via(AL);
+        var a = says_a(AL, LIGHT, &text);
+        reset_via(AL);
+        if (says_a(AL, FULL, &text) != a) { bad = bad + 1; }
+        k = k + 1;
+    }
+    return bad;
+}
+assert_eq(N, 22985, "the words of the dictionary");
+assert_eq(differ(""), 0, "alone");
+assert_eq(differ("to "), 0, "and after a word that chooses between two readings");
+assert_eq(says_a(AL, LIGHT, "Zorple, a fiancé read plan B of the F.B.I."),
+  says_a(AL, FULL, "Zorple, a fiancé read plan B of the F.B.I."), "and what no dictionary has");
+assert_eq(load64(LIGHT + SHABDA_ENGINE_DICT), 0, "the one has loaded nothing to the end");
+
+test_group("the other languages have no English words");
+# "once" is eleven in Spanish, and "die" an article in German. All are words of the English dictionary.
+var OTHER = "once hotel chocolate die land arm wand he she";
+var lang = SHABDA_LANG_SPANISH;
+while (lang <= SHABDA_LANG_SANSKRIT) {
+    var bare = shabda_g2p_new(lang);
+    var empty = shabda_g2p_new(lang);
+    assert_eq(shbdk_dict_len(shabda_g2p_dictionary(empty)), 0, shabda_language_to_str(lang));
+    reset_via(AL);
+    var by_rule = says_a(AL, empty, OTHER);
+    assert_eq(says_a(AL, bare, OTHER), by_rule, "says them by its rules, as with an empty dictionary");
+    assert_neq(says_a(AL, LIGHT, OTHER), by_rule, "and not as English does");
+    lang = lang + 1;
+}
+
+# ================================================================
+test_group("a word of the program's own");
+var before = says_a(AL, LIGHT, "agnos");
+var ph = vec_new();
+vec_push(ph, SVARA_PH_VOWEL_ASH);
+vec_push(ph, SVARA_PH_PLOSIVE_G);
+vec_push(ph, SVARA_PH_NASAL_N);
+vec_push(ph, SVARA_PH_VOWEL_O);
+vec_push(ph, SVARA_PH_FRIC_S);
+var MINE = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+assert_eq(says_a(AL, MINE, "agnos"), before, "before it is added the rules say it");
+var x = shbdk_dict_insert(shabda_g2p_dictionary_mut(MINE), "agnos", ph);
+assert_neq(says_a(AL, MINE, "agnos"), before, "then the dictionary does, also in an engine that has spoken");
+assert_eq(says_a(AL, MINE, "hello"), says_a(AL, LIGHT, "hello"), "the other words are as they were");
+assert_eq(says_a(AL, LIGHT, "agnos"), before, "and so are the other engines");
+
+# ================================================================
+test_group("asked for inside an allocation scope");
+var SCOPE = arena_allocator_growable(65536);
+var INNER = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+assert_eq(alloc_push(SCOPE), 0, "a scope is opened");
+var DI = shabda_g2p_dictionary(INNER);
+assert_lt(alloc_scope_used(), 4096, "the dictionary is not in it");
+alloc_pop();
+reset_via(SCOPE);
+var room = arena_alloc(allocator_state(SCOPE), 60000);
+memset(room, 0xA5, 60000);
+assert_eq(says_a(AL, INNER, "I heard nothing."), says_a(AL, LIGHT, "I heard nothing."), "and is whole when it is gone");
+
+# ================================================================
+test_group("an engine that is refused its memory");
+fn no_alloc(st, size): i64 { return 0; }
+fn no_realloc(st, p, o, n): i64 { return 0; }
+fn no_free(st, p): i64 { return 0; }
+fn no_reset(st): i64 { return 0; }
+var NONE = allocator_new(&no_alloc, &no_realloc, &no_free, &no_reset, 0);
+assert_eq(alloc_push(NONE), 0, "a scope that has nothing to give");
+var none = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+var none_es = shabda_g2p_new(SHABDA_LANG_SPANISH);
+alloc_pop();
+assert_eq(none, 0, "is 0");
+assert_eq(none_es, 0, "in Spanish too");
+assert_eq(says_a(AL, none, "Hello."), shabda_err_invalid_input(), "which a conversion takes for an invalid argument");
+
+# ================================================================
+test_group("four threads ask for the dictionary at once, and convert");
+var NT = 4;
+var ROUND = 0;
+var TOGETHER = 0;
+var GOT: i64[4];
+var WRONG: i64[4];
+fn asker(arg): i64 {
+    var al = arena_allocator(262144);
+    var want = says_a(al, LIGHT, "She heard nothing and closed her eyes.");
+    # all four start together
+    while (atomic_load_acquire(&TOGETHER) == 0) { }
+    var bad = 0;
+    var k = 0;
+    while (k < 50) {
+        reset_via(al);
+        if (says_a(al, ROUND, "She heard nothing and closed her eyes.") != want) { bad = bad + 1; }
+        if (k == 10) { store64(&GOT + arg * 8, shabda_g2p_dictionary(ROUND)); }
+        k = k + 1;
+    }
+    store64(&WRONG + arg * 8, bad);
+    return 0;
+}
+var TS: i64[4];
+var apart = 0;
+var wrong = 0;
+var r = 0;
+while (r < 12) {
+    ROUND = shabda_g2p_new(SHABDA_LANG_ENGLISH);
+    atomic_store_release(&TOGETHER, 0);
+    i = 0;
+    while (i < NT) { store64(&TS + i * 8, thread_create(&asker, i)); i = i + 1; }
+    atomic_store_release(&TOGETHER, 1);
+    i = 0;
+    while (i < NT) { thread_join(load64(&TS + i * 8)); i = i + 1; }
+    i = 0;
+    while (i < NT) {
+        if (load64(&GOT + i * 8) != shabda_g2p_dictionary(ROUND)) { apart = apart + 1; }
+        wrong = wrong + load64(&WRONG + i * 8);
+        i = i + 1;
+    }
+    r = r + 1;
+}
+assert_eq(apart, 0, "all four get the one that the engine keeps");
+assert_eq(wrong, 0, "and what they say is right before, during and after");
+
+var rc = assert_summary();
+if (rc > 255) { rc = 255; }
+syscall(SYS_EXIT, rc);

@@ -1,5 +1,34 @@
 # Changelog
 
+## [3.6.0] — 2026-12-30
+
+**An English engine is there at once and takes next to no memory.** It no longer loads the dictionary. A conversion looks each
+word up in the packed data of the program, through shabdakosh 3.5.0.
+
+| A program that speaks English | 3.5.0 | 3.6.0 |
+|---|---:|---:|
+| memory in use after a sentence | 20.0 MB | 5.7 MB |
+| the same, built without unused code (`CYRIUS_DCE=1`) | 17.6 MB | 3.0 MB |
+| to its first conversion, on a busy machine | 33 ms | 1 ms |
+| instructions for "hello world" | 63,600 | 67,000 |
+
+- Requires **shabdakosh 3.5.0**. A manifest that names it beside shabda must move it too: with 3.4.0 the build stops, for a
+  function that is not there.
+- **No event changes.** 26,108 lines in six languages, each plain, with emphasis and a rate, as SSML and streamed, give what 3.5.0
+  gave. No function is added or removed, and no signature changes.
+- **1,797 assertions / 15 suites** (1,753 / 14).
+
+### Changed
+
+- **`shabda_g2p_dictionary` and `shabda_g2p_dictionary_mut` load the dictionary at the first call,** 8.6 MB and some 10 ms, and the
+  engine uses it from then on. So a program that adds words does so as before. The dictionary stays until the process
+  ends, also when it is asked for inside an allocation scope. To learn whether a word is in the built-in dictionary, ask
+  `shbdk_static_has`, which loads nothing.
+- **`shabda_g2p_new` returns 0 when it is refused the 16 bytes of an engine,** and every conversion takes an engine of 0 for an
+  invalid argument. It could crash: of 198 refusals tried with 3.5.0, 189 did.
+- **A conversion takes 9 % more memory in English,** for the entries it decodes, and 5 % more instructions. The other languages
+  take what they took.
+
 ## [3.5.0] — 2026-12-30
 
 **A conversion that runs out of memory returns an error.** Through 3.4.0 it ended the process, and with it the game or the

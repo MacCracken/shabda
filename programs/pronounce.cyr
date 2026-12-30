@@ -299,7 +299,6 @@ fn main() {
     if (counted == 1) { _pr_counts(argv(i + 1), map); }
 
     var eng = shabda_g2p_new(SHABDA_LANG_ENGLISH);
-    var known = shabda_g2p_dictionary(eng);
     if (rules == 1) { store64(eng + SHABDA_ENGINE_DICT, shbdk_dict_new()); }
 
     var al = arena_allocator_growable(1048576);
@@ -318,7 +317,7 @@ fn main() {
         var r = vec_get(words, i);
         i = i + 1;
         if (odd == 1 && i % 2 == 1) { continue; }             # i is one further already
-        if (missing == 1) { if (shbdk_dict_lookup(known, load64(r + PR_WORD)) != 0) { continue; } }
+        if (missing == 1) { if (shbdk_static_has(load64(r + PR_WORD)) == 1) { continue; } }
         arena_reset(arena);
         var said = vec_new_a(al);
         if (shabda_is_err(shabda_convert_a(al, eng, load64(r + PR_WORD), &slot)) == 0) {

@@ -47,7 +47,7 @@ stdlib = ["syscalls", "string", "alloc", "str", "fmt", "vec", "io", "args", "ass
 # CYRIUS_LOCAL=1 builds the sibling checkout instead of the tag.
 [deps.shabdakosh]
 git = "https://github.com/MacCracken/shabdakosh.git"
-tag = "3.4.0"
+tag = "3.5.0"
 modules = ["dist/shabdakosh.cyr"]
 
 # svara — SVARA_PH_* phoneme identities (the PhonemeEvent-compat contract),

@@ -108,11 +108,6 @@ its measurement. Still open, each with what it waits for:
   - **svara: no limit before rendering.** `svara_sequence_render` renders every phoneme and keeps
     the samples before it adds up whether the result fits. `shabda_speak_with` counts first (finding
     11). When svara does, that count can go.
-- **shabdakosh: a dictionary that needs no loading.** `shabda_g2p_new` crashes when it is refused some of the memory of the
-  English dictionary, and takes 22 ms and 16.7 MB for it. shabdakosh's roadmap has the other way, item 1: decode a
-  word's entry from the packed data into the conversion's own Allocator. Then an engine's dictionary holds only what the
-  program added, `shabda_g2p_new` has little left that can be refused, and can return 0 for it, which every call already
-  takes for an invalid argument.
 - **For a program that speaks the language through shabda.** None does yet:
   - **Stress outside English:** Spanish's orthographic rule (an accent wins; else a word ending in a
     vowel, n or s stresses the penult, others the last), German stem stress with unstressed
