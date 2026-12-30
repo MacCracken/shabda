@@ -54,6 +54,7 @@ var SHABDA_SB_SIZE = 24;
 fn _shabda_sb_new_a(a): i64 {
     var sb = _shabda_alloc_a(a, SHABDA_SB_SIZE);
     var buf = _shabda_alloc_a(a, 16);
+    if (sb == 0 || buf == 0) { return a + SHABDA_GUARD_SB; }
     store8(buf, 0);
     store64(sb + SHABDA_SB_DATA, buf);
     store64(sb + SHABDA_SB_LEN, 0);
@@ -62,8 +63,8 @@ fn _shabda_sb_new_a(a): i64 {
 }
 
 # Ensure room for `extra` more bytes plus the NUL terminator, growing through `a`. A
-# refused buffer ends the process (_shabda_alloc_a): through 3.2.0 the pushes stopped
-# there and the text went on cut short, as if that were all of it.
+# refused buffer gives -1 when `a` is a guard, and else ends the process. Through 3.2.0 the
+# pushes stopped there and the text went on cut short, as if that were all of it.
 fn _shabda_sb_reserve_a(a, sb, extra): i64 {
     var len = load64(sb + SHABDA_SB_LEN);
     var cap = load64(sb + SHABDA_SB_CAP);
@@ -72,6 +73,7 @@ fn _shabda_sb_reserve_a(a, sb, extra): i64 {
     var newcap = cap;
     while (newcap < need) { newcap = newcap * 2; }
     var buf = _shabda_alloc_a(a, newcap);
+    if (buf == 0) { return 0 - 1; }
     memcpy(buf, load64(sb + SHABDA_SB_DATA), len);
     store8(buf + len, 0);
     store64(sb + SHABDA_SB_DATA, buf);
@@ -81,7 +83,7 @@ fn _shabda_sb_reserve_a(a, sb, extra): i64 {
 
 # Append one raw byte.
 fn _shabda_sb_push_byte_a(a, sb, b): i64 {
-    _shabda_sb_reserve_a(a, sb, 1);
+    if (_shabda_sb_reserve_a(a, sb, 1) < 0) { return 0; }
     var data = load64(sb + SHABDA_SB_DATA);
     var len = load64(sb + SHABDA_SB_LEN);
     store8(data + len, b);
@@ -92,7 +94,7 @@ fn _shabda_sb_push_byte_a(a, sb, b): i64 {
 
 # Append raw bytes p[0..n) to sb.
 fn _shabda_sb_push_bytes_a(a, sb, p, n): i64 {
-    _shabda_sb_reserve_a(a, sb, n);
+    if (_shabda_sb_reserve_a(a, sb, n) < 0) { return 0; }
     var data = load64(sb + SHABDA_SB_DATA);
     var len = load64(sb + SHABDA_SB_LEN);
     memcpy(data + len, p, n);
@@ -646,6 +648,7 @@ fn _shabda_year_context_a(a, cps, start, j): i64 {
     var len = e - b;
     if (len == 0 || len > 9 || e == start) { return 0; }
     var w = _shabda_alloc_a(a, len + 1);
+    if (w == 0) { return 0; }
     var q = 0;
     while (q < len) { store8(w + q, _shabda_cp_lower_at(cps, b + q)); q = q + 1; }
     store8(w + len, 0);
@@ -708,6 +711,7 @@ fn _shabda_magnitude_after_a(a, cps, j): i64 {
     var len = e - k;
     if (len < 7 || len > 8) { return 0 - 1; }
     var buf = _shabda_alloc_a(a, 9);
+    if (buf == 0) { return 0 - 1; }
     var q = 0;
     while (q < len) { store8(buf + q, _shabda_cp_lower_at(cps, k + q)); q = q + 1; }
     store8(buf + len, 0);
@@ -885,7 +889,7 @@ fn _shabda_expand_numbers_a(a, text): cstring {
             }
             j = j + 3;
         } elif (parsed == 1 && neg == 0 && consumed == 4 && v >= 1001 && v <= 1999
-            && _shabda_year_context_a(a, cps, start, j) == 1) {
+          && _shabda_year_context_a(a, cps, start, j) == 1) {
             _shabda_year_to_words_a(a, sb, v);
             j = _shabda_decade_plural_a(a, sb, cps, j);
         } elif (plain == 1 && consumed >= 2 && load8(tok) == 48) {

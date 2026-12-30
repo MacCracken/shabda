@@ -1,7 +1,7 @@
 # A refused allocation ends the program, also in `shabda_convert_a`
 
-**Status:** open.
-**Placement:** unpinned.
+**Status:** resolved in shabda 3.5.0 (2026-12-30), but for `shabda_g2p_new`.
+**Placement:** done.
 **Discovered:** 2026-12-30, letting figures speak in kiran (phase 7.3).
 **Severity:** Low: it takes a machine without memory. But then a line of dialogue ends the whole game.
 **Affects:** shabda 3.3.0 (tag `3.3.0`, also `main`).
@@ -18,3 +18,15 @@ It opens an arena with 64 KB and 3.3 KB for each byte of the text before it call
 ## What would do
 
 An error, `shabda_err_...`, from `shabda_convert_a` and `shabda_convert_with_a` when their Allocator refuses. The default heap may keep ending the program, if that is wanted. `shabda_g2p_new` as well, which builds 7 MB of tables.
+
+## What was done (3.5.0)
+
+`shabda_convert_a` and `shabda_convert_with_a` return `shabda_err_out_of_memory()`, whichever allocation is refused, and
+leave `*out_events` as it was. The other conversions do so from the default heap. How it works is in
+[ADR-0003](../../../adr/0003-a-refusal-is-noted-not-passed-on.md).
+
+**For kiran:** `_kiran_speech_begin` need not reserve 3.3 KB a byte. Give the conversion an arena of whatever size may be
+spent on it, and take the error for "says nothing". English prose takes about 0.2 KB a byte.
+
+**Still open:** `shabda_g2p_new` crashes when it is refused some of the dictionary's memory. The loading is shabdakosh's, and its
+roadmap has it. An engine is made once, so make it while the game starts.

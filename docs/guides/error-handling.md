@@ -1,115 +1,57 @@
-# Error Handling Guide
+# Errors
 
-shabda uses a single error enum `ShabdaError` for all fallible operations. Errors are descriptive, serializable, and composable with the `?` operator.
+A function that can fail returns a packed error, an i64: 0 is ok. It writes its result to an out-parameter, and only when
+it returns 0.
 
-## Error Types
-
-```rust
-pub enum ShabdaError {
-    InvalidInput(String),       // empty or invalid text
-    UnknownWord(String),        // word could not be converted (available for strict mode)
-    UnsupportedLanguage(String),// language not supported
-    RuleError(String),          // rule application or audio synthesis failed
-    DictParseError(String),     // dictionary parsing/IO failed
+```cyrius
+var slot[8];
+var err = shabda_convert(engine, "Hello world.", &slot);
+if (shabda_is_err(err) == 1) {
+    println(shabda_err_name(err));
+    return 1;
 }
+var events = load64(&slot);
 ```
 
-### InvalidInput
+| Error | Text | When |
+|---|---|---|
+| `shabda_err_invalid_input()` | invalid input | an argument is 0, the text is empty or only spaces, or an SSML document cannot be read |
+| `shabda_err_rule_error()` | rule error | `shabda_speak` cannot render the events: svara refuses them, every one has no length, or they are more samples than one vec holds |
+| `shabda_err_out_of_memory()` | out of memory | a conversion was refused an allocation (3.5.0) |
+| `shabda_err_dict_parse()` | dictionary parse error | what `shabda_from_shabdakosh_err` makes of an error of shabdakosh |
+| `shabda_err_unknown_word()`, `shabda_err_unsupported_language()` | unknown word, unsupported language | never by shabda itself. They are for a program that is stricter |
 
-Returned when `convert()` or `speak()` receives empty or whitespace-only text.
+Compare with `==`: each is one fixed number.
 
-```rust
-use shabda::prelude::*;
+A word that no dictionary and no rule knows is no error. It has no events, and the conversion goes on. So a text without any
+letters gives 0 and an empty vec.
 
-let g2p = G2PEngine::new(Language::English);
+## When the memory runs out
 
-match g2p.convert("") {
-    Err(ShabdaError::InvalidInput(msg)) => {
-        println!("Invalid: {msg}"); // "invalid input: empty text"
-    }
-    _ => unreachable!(),
-}
+`shabda_convert_a` and `shabda_convert_with_a` take their memory from the Allocator they are given. When it refuses, they
+return `shabda_err_out_of_memory()`:
+
+```cyrius
+var al = arena_allocator(65536);                    # as large as this, and no larger
+...
+reset_via(al);
+var err = shabda_convert_a(al, engine, line, &slot);
+if (err == shabda_err_out_of_memory()) { return say_nothing(line); }
 ```
 
-### RuleError
+- `slot` is as it was, and the engine is unharmed. The next conversion can go ahead.
+- What the conversion had taken stays taken until the arena is reset.
+- It asks for nothing more after the first refusal, and is soon done.
 
-Returned when svara audio synthesis fails (e.g., invalid voice profile or sample rate).
+`shabda_convert`, `shabda_convert_with`, `shabda_convert_ssml`, `shabda_convert_streaming` and the conversion in
+`shabda_speak` do the same with the default heap. `shabda_convert_streaming` has then called back for the words before it,
+each of them whole.
 
-```rust
-match g2p.speak("hello", &voice, sample_rate) {
-    Err(ShabdaError::RuleError(msg)) => {
-        // msg includes context: "audio synthesis failed: ..."
-        eprintln!("Synthesis error: {msg}");
-    }
-    Ok(samples) => { /* use samples */ }
-    Err(e) => { /* other errors */ }
-}
-```
+**Three places are different:**
 
-### DictParseError
-
-Returned when parsing dictionary files (CMUdict, IPA, PLS, JSON) via shabdakosh. The error message includes line numbers and the specific parse failure.
-
-```rust
-use shabda::dictionary::format;
-
-match format::parse_cmudict("bad input") {
-    Err(e) => {
-        // e wraps shabdakosh::ShabdakoshError via From impl
-        eprintln!("Parse error: {e}");
-    }
-    Ok(dict) => { /* use dict */ }
-}
-```
-
-### UnknownWord
-
-Available for callers implementing strict mode. The engine itself does not emit this error — it gracefully skips words that produce no phonemes (logging a `warn!` trace). Callers who want strict behavior can check phoneme counts:
-
-```rust
-let events = g2p.convert("xyzzy").unwrap();
-if events.is_empty() {
-    // No phonemes produced — word was unknown to both dict and rules
-}
-```
-
-## Error Conversion
-
-`ShabdakoshError` automatically converts to `ShabdaError` via `From`:
-
-```rust
-// This works because ShabdakoshError -> ShabdaError::DictParseError
-let dict = shabda::dictionary::format::parse_cmudict(input)?;
-```
-
-## Graceful Degradation
-
-The G2P pipeline is designed to be resilient:
-
-| Situation | Behavior |
-|-----------|----------|
-| Word not in dictionary | Falls back to rule engine (trace log) |
-| Rules produce empty phonemes | Skips word, logs `warn!` |
-| Number in text | Expanded to words automatically |
-| Unknown punctuation | Stripped silently |
-| Comma/period | Converted to phrase pause |
-
-The only hard error is empty input text (`InvalidInput`). Everything else degrades gracefully with logging.
-
-## Serde Support
-
-All error variants are `Serialize + Deserialize`:
-
-```rust
-let err = ShabdaError::InvalidInput("empty text".into());
-let json = serde_json::to_string(&err).unwrap();
-let err2: ShabdaError = serde_json::from_str(&json).unwrap();
-assert_eq!(err.to_string(), err2.to_string());
-```
-
-## Best Practices
-
-1. **Enable tracing in development** to see dictionary hit/miss patterns
-2. **Check `warn!` logs** for words that produce no phonemes — add them to the user dictionary
-3. **Use `?` propagation** — all errors implement `std::error::Error` (with `std` feature)
-4. **Pattern match** on specific variants when you need different recovery strategies
+- A function that has no error to return ends the process, with a line on stderr and status 1: `shabda_normalize`,
+  `shabda_syllabify`, `shabda_ssml_parse`, the validators, and the constructors and builders.
+- `shabda_g2p_new` can crash. It loads shabdakosh's dictionary, which does not look at what it is given. Make the engines
+  when the program starts.
+- `shabda_speak` can crash as well, in svara, which renders the sound. A program that must not end converts with
+  `shabda_convert_a` and renders by itself.

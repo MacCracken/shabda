@@ -740,9 +740,10 @@ fn _rf_try(what): i64 {
 
 #ifdef CYRIUS_TARGET_LINUX
 # Each request refused, alone and with all after it, in a child with its stderr closed. How
-# many children ended otherwise than by themselves with status 1. (Linux: the exit status is
-# read the way wait4 writes it there.)
-fn _rf_every(what): i64 {
+# many children ended otherwise than with status `want`: 1 is the library's own, and 9 is the
+# child's when the call returned shabda_err_out_of_memory(). (Linux: the exit status is read
+# the way wait4 writes it there.)
+fn _rf_every(what, want): i64 {
     RF_AT = 0;
     RF_N = 0;
     reset_via(RF);
@@ -760,12 +761,12 @@ fn _rf_every(what): i64 {
             var pid = sys_fork();
             if (pid == 0) {
                 sys_close(2);
-                var err = _rf_try(what);
+                if (_rf_try(what) == shabda_err_out_of_memory()) { sys_exit_group(9); }
                 sys_exit_group(7);
             }
             store64(&status, 0);
             if (sys_waitpid(pid, &status, 0) != pid) { return 0 - 3; }
-            if ((load64(&status) & 0xFFFF) != 0x0100) { wrong = wrong + 1; }
+            if ((load64(&status) & 0xFFFF) != (want << 8)) { wrong = wrong + 1; }
             RF_AT = RF_AT + 1;
         }
         RF_ON = RF_ON + 1;
@@ -774,18 +775,33 @@ fn _rf_every(what): i64 {
     RF_ON = 0;
     return wrong;
 }
-test_group("[5] [6] whichever request the Allocator refuses, the process ends with status 1");
-assert_eq(_rf_every(0), 0, "an English conversion");
-assert_eq(_rf_every(1), 0, "a German one with emphasis");
-assert_eq(_rf_every(2), 0, "SSML, in a scope");
-assert_eq(_rf_every(3), 0, "streaming, in a scope");
-assert_eq(_rf_every(4), 0, "the validators, the syllables, the constructors and the clones, in a scope");
+# Through 3.4.0 the process ended here too. tests/refused.tcyr looks at more of it.
+test_group("[5] [6] whichever request the Allocator refuses, a conversion returns the error");
+assert_eq(_rf_every(0, 9), 0, "an English conversion");
+assert_eq(_rf_every(1, 9), 0, "a German one with emphasis");
+assert_eq(_rf_every(2, 9), 0, "SSML, in a scope");
+assert_eq(_rf_every(3, 9), 0, "streaming, in a scope");
 
-test_group("[5] a refusal in a thread ends the process, not the thread");
+test_group("[5] [6] and what has no error to return ends the process with status 1");
+assert_eq(_rf_every(4, 1), 0, "the validators, the syllables, the constructors and the clones, in a scope");
+
+test_group("[5] a refusal in a thread");
+var RF_SAID = 0;
+fn _rf_converts(arg): i64 {
+    RF_N = 0;
+    RF_AT = 3;
+    RF_SAID = _rf_try(0);
+    return 0;
+}
+reset_via(RF);
+thread_join(thread_create(&_rf_converts, 0));
+RF_AT = 0;
+assert_eq(RF_SAID, shabda_err_out_of_memory(), "a conversion returns the error, and the process goes on");
+
 fn _rf_worker(arg): i64 {
     RF_N = 0;
     RF_AT = 3;
-    return _rf_try(0);
+    return strlen(_shabda_normalize_a(RF, "No error to return."));
 }
 var th_pid = sys_fork();
 if (th_pid == 0) {
@@ -795,7 +811,7 @@ if (th_pid == 0) {
 }
 var th_status[8];
 store64(&th_status, 0);
-assert_eq(sys_waitpid(th_pid, &th_status, 0), th_pid, "the child ended");
+assert_eq(sys_waitpid(th_pid, &th_status, 0), th_pid, "what has none ends the process, not the thread");
 assert_eq(load64(&th_status) & 0xFFFF, 0x0100, "with status 1");
 #endif
 

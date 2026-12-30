@@ -92,9 +92,15 @@ fn shabda_speaking_rate_wpm(rate): i64 {
 # Node constructors. A text of 0 is an empty one, and children of 0 are none.
 # ================================================================
 #must_use
-fn shabda_ssml_text(text_str): i64 {
-    if (text_str == 0) { text_str = _shabda_str_new_a(default_alloc(), "", 0); }
-    var p = _shabda_alloc(16);
+fn shabda_ssml_text(text_str): i64 { return _shabda_ssml_text_a(default_alloc(), text_str); }
+
+# The four node constructors, with every allocation drawn from Allocator `a`. 0 only from a
+# guard that is refused one (error.cyr), and _shabda_ssml_push_a takes no 0.
+#must_use
+fn _shabda_ssml_text_a(a, text_str): i64 {
+    if (text_str == 0) { text_str = _shabda_str_new_a(a, "", 0); }
+    var p = _shabda_alloc_a(a, 16);
+    if (p == 0) { return 0; }
     store64(p + SHABDA_SSML_OFF_TAG, SHABDA_SSML_TEXT);
     store64(p + SHABDA_SSML_OFF_TEXT, text_str);
     return p;
@@ -102,8 +108,12 @@ fn shabda_ssml_text(text_str): i64 {
 
 # A Break node of `duration_ms` milliseconds.
 #must_use
-fn shabda_ssml_break(duration_ms): i64 {
-    var p = _shabda_alloc(16);
+fn shabda_ssml_break(duration_ms): i64 { return _shabda_ssml_break_a(default_alloc(), duration_ms); }
+
+#must_use
+fn _shabda_ssml_break_a(a, duration_ms): i64 {
+    var p = _shabda_alloc_a(a, 16);
+    if (p == 0) { return 0; }
     store64(p + SHABDA_SSML_OFF_TAG, SHABDA_SSML_BREAK);
     store64(p + SHABDA_SSML_OFF_DURATION, duration_ms);
     return p;
@@ -111,9 +121,13 @@ fn shabda_ssml_break(duration_ms): i64 {
 
 # An Emphasis node: `level` is a SHABDA_EMPH_* tag, `children` a vec of SsmlNode*.
 #must_use
-fn shabda_ssml_emphasis(level, children): i64 {
-    if (children == 0) { children = _shabda_vec_new(); }
-    var p = _shabda_alloc(24);
+fn shabda_ssml_emphasis(level, children): i64 { return _shabda_ssml_emphasis_a(default_alloc(), level, children); }
+
+#must_use
+fn _shabda_ssml_emphasis_a(a, level, children): i64 {
+    if (children == 0) { children = _shabda_vec_new_a(a); }
+    var p = _shabda_alloc_a(a, 24);
+    if (p == 0) { return 0; }
     store64(p + SHABDA_SSML_OFF_TAG, SHABDA_SSML_EMPHASIS);
     store64(p + SHABDA_SSML_OFF_LEVEL, level);
     store64(p + SHABDA_SSML_OFF_CHILDREN, children);
@@ -122,9 +136,13 @@ fn shabda_ssml_emphasis(level, children): i64 {
 
 # A Prosody node: `rate` is a SHABDA_RATE_* tag or SHABDA_RATE_NONE, `children` a vec of SsmlNode*.
 #must_use
-fn shabda_ssml_prosody(rate, children): i64 {
-    if (children == 0) { children = _shabda_vec_new(); }
-    var p = _shabda_alloc(32);
+fn shabda_ssml_prosody(rate, children): i64 { return _shabda_ssml_prosody_a(default_alloc(), rate, children); }
+
+#must_use
+fn _shabda_ssml_prosody_a(a, rate, children): i64 {
+    if (children == 0) { children = _shabda_vec_new_a(a); }
+    var p = _shabda_alloc_a(a, 32);
+    if (p == 0) { return 0; }
     store64(p + SHABDA_SSML_OFF_TAG, SHABDA_SSML_PROSODY);
     store64(p + SHABDA_SSML_OFF_RATE, rate);
     store64(p + SHABDA_SSML_OFF_CHILDREN, children);
@@ -138,6 +156,12 @@ fn shabda_ssml_prosody_percent(percent, children): i64 {
     var p = shabda_ssml_prosody(SHABDA_RATE_PERCENT, children);
     store64(p + SHABDA_SSML_OFF_PERCENT, percent);
     return p;
+}
+
+# Append `node`, unless it is the 0 of a refused allocation.
+fn _shabda_ssml_push_a(a, nodes, node): i64 {
+    if (node == 0) { return 0; }
+    return _shabda_vec_push_a(a, nodes, node);
 }
 
 # ================================================================
@@ -244,7 +268,7 @@ fn _shabda_ssml_starts_with(input, len, off, lit): i64 {
 # `xtime="1s"` was read as time.
 # ================================================================
 #must_use
-fn _shabda_extract_attr(input, attr_start, attr_end, name): i64 {
+fn _shabda_extract_attr(a, input, attr_start, attr_end, name): i64 {
     var nlen = strlen(name);
     var i = attr_start;
     while (i + nlen <= attr_end) {
@@ -266,7 +290,7 @@ fn _shabda_extract_attr(input, attr_start, attr_end, name): i64 {
                     var vstart = k + 1;
                     var j = vstart;
                     while (j < attr_end) {
-                        if (load8(input + j) == q) { return _shabda_ssml_unescape(input, vstart, j); }
+                        if (load8(input + j) == q) { return _shabda_ssml_unescape(a, input, vstart, j); }
                         j = j + 1;
                     }
                 }
@@ -340,8 +364,9 @@ fn _shabda_ssml_entity_cp(input, s, e): i64 {
 # reference is shorter than the character it names (the closest is &#128;, six bytes for
 # two), so the text's own length is room enough.
 #must_use
-fn _shabda_ssml_unescape(input, s, e): i64 {
-    var out = _shabda_alloc(e - s + 1);
+fn _shabda_ssml_unescape(a, input, s, e): i64 {
+    var out = _shabda_alloc_a(a, e - s + 1);
+    if (out == 0) { return a + SHABDA_GUARD_STR; }
     var n = 0;
     var i = s;
     while (i < e) {
@@ -363,7 +388,7 @@ fn _shabda_ssml_unescape(input, s, e): i64 {
         i = i + 1;
     }
     store8(out + n, 0);
-    return _shabda_str_new_a(default_alloc(), out, n);
+    return _shabda_str_new_a(a, out, n);
 }
 
 # bytes[off..off+n] == name[0..n], not requiring name to terminate (used inside
@@ -421,8 +446,8 @@ var SHABDA_SSML_BREAK_MEDIUM_MS = 400;
 var SHABDA_SSML_MAX_DEPTH = 256;
 
 #must_use
-fn _shabda_parse_break_duration(input, astart, aend): i64 {
-    var time_str = _shabda_extract_attr(input, astart, aend, "time");
+fn _shabda_parse_break_duration(a, input, astart, aend): i64 {
+    var time_str = _shabda_extract_attr(a, input, astart, aend, "time");
     if (time_str != 0) {
         var tcstr = str_data(time_str);
         var tlen = strlen(tcstr);
@@ -441,7 +466,7 @@ fn _shabda_parse_break_duration(input, astart, aend): i64 {
             # A fraction of a millisecond ("1.5ms") is a real number too: through 3.1.2
             # it failed the whole document. Whole milliseconds, saturating as for "s".
             if (strchr(tcstr, 46) >= 0) {
-                var mbuf = _shabda_copy_bytes_a(default_alloc(), tcstr, tlen - 2);
+                var mbuf = _shabda_copy_bytes_a(a, tcstr, tlen - 2);
                 var mout[8];
                 if (f64_parse_ok(mbuf, &mout) == 0) { return SHABDA_SSML_PARSE_ERR; }
                 return _shabda_ms_to_u32(load64(&mout));
@@ -451,7 +476,7 @@ fn _shabda_parse_break_duration(input, astart, aend): i64 {
         # strip_suffix('s')
         if (tlen >= 1 && load8(tcstr + tlen - 1) == 115) {
             # s_str = tcstr[..tlen-1]; parse::<f32>. (secs * 1000.0) as u32.
-            var sbuf = _shabda_copy_bytes_a(default_alloc(), tcstr, tlen - 1);
+            var sbuf = _shabda_copy_bytes_a(a, tcstr, tlen - 1);
             var fout[8];
             if (f64_parse_ok(sbuf, &fout) == 0) { return SHABDA_SSML_PARSE_ERR; }
             return _shabda_secs_to_ms_u32(load64(&fout));
@@ -459,7 +484,7 @@ fn _shabda_parse_break_duration(input, astart, aend): i64 {
         # unknown time unit
         return SHABDA_SSML_PARSE_ERR;
     }
-    var strength = _shabda_extract_attr(input, astart, aend, "strength");
+    var strength = _shabda_extract_attr(a, input, astart, aend, "strength");
     if (strength != 0) {
         var scstr = str_data(strength);
         if (streq(scstr, "none") == 1)     { return 0; }
@@ -553,8 +578,8 @@ fn _shabda_secs_to_ms_u32(secs_f64): i64 {
 # emphasis level parsing (was parse_emphasis_level). Default = Moderate.
 # ================================================================
 #must_use
-fn _shabda_parse_emphasis_level(input, astart, aend): i64 {
-    var lvl = _shabda_extract_attr(input, astart, aend, "level");
+fn _shabda_parse_emphasis_level(a, input, astart, aend): i64 {
+    var lvl = _shabda_extract_attr(a, input, astart, aend, "level");
     if (lvl != 0) {
         var s = str_data(lvl);
         if (streq(s, "strong") == 1)   { return SHABDA_EMPH_STRONG; }
@@ -569,8 +594,8 @@ fn _shabda_parse_emphasis_level(input, astart, aend): i64 {
 # prosody rate parsing (was parse_prosody_rate). Default = None (sentinel).
 # ================================================================
 #must_use
-fn _shabda_parse_prosody_rate(input, astart, aend): i64 {
-    var r = _shabda_extract_attr(input, astart, aend, "rate");
+fn _shabda_parse_prosody_rate(a, input, astart, aend): i64 {
+    var r = _shabda_extract_attr(a, input, astart, aend, "rate");
     if (r != 0) {
         var s = str_data(r);
         if (streq(s, "x-slow") == 1) { return SHABDA_RATE_XSLOW; }
@@ -578,14 +603,14 @@ fn _shabda_parse_prosody_rate(input, astart, aend): i64 {
         if (streq(s, "medium") == 1) { return SHABDA_RATE_MEDIUM; }
         if (streq(s, "fast") == 1)   { return SHABDA_RATE_FAST; }
         if (streq(s, "x-fast") == 1) { return SHABDA_RATE_XFAST; }
-        if (_shabda_parse_rate_percent(s) >= 0) { return SHABDA_RATE_PERCENT; }
+        if (_shabda_parse_rate_percent(a, s) >= 0) { return SHABDA_RATE_PERCENT; }
     }
     return SHABDA_RATE_NONE;
 }
 
 # rate="N%": N (f64 bits) for a non-negative real number N followed by '%', or -1.
 #must_use
-fn _shabda_parse_rate_percent(s): i64 {
+fn _shabda_parse_rate_percent(a, s): i64 {
     var n = strlen(s);
     if (n < 2 || load8(s + n - 1) != 37) { return 0 - 1; }   # '%'
     var c0 = load8(s);
@@ -598,7 +623,7 @@ fn _shabda_parse_rate_percent(s): i64 {
         k = k + 1;
     }
     if (digits == 0) { return 0 - 1; }
-    var buf = _shabda_copy_bytes_a(default_alloc(), s, n - 1);
+    var buf = _shabda_copy_bytes_a(a, s, n - 1);
     var out[8];
     if (f64_parse_ok(buf, &out) == 0) { return 0 - 1; }
     return load64(&out);
@@ -609,7 +634,7 @@ fn _shabda_parse_rate_percent(s): i64 {
 # single-space joins. Returns a Str.
 # ================================================================
 #must_use
-fn _shabda_children_to_text(children): i64 {
+fn _shabda_children_to_text(a, children): i64 {
     var n = vec_len(children);
     var total = 0;
     var i = 0;
@@ -618,7 +643,8 @@ fn _shabda_children_to_text(children): i64 {
         if (shabda_ssml_node_tag(c) == SHABDA_SSML_TEXT) { total = total + str_len(shabda_ssml_node_text(c)) + 1; }
         i = i + 1;
     }
-    var out = _shabda_alloc(total + 1);
+    var out = _shabda_alloc_a(a, total + 1);
+    if (out == 0) { return a + SHABDA_GUARD_STR; }
     var len = 0;
     var wrote = 0;
     i = 0;
@@ -634,14 +660,14 @@ fn _shabda_children_to_text(children): i64 {
         i = i + 1;
     }
     store8(out + len, 0);
-    return _shabda_str_new_a(default_alloc(), out, len);
+    return _shabda_str_new_a(a, out, len);
 }
 
 # ================================================================
 # Push a trimmed text run bytes[start..end) as a Text node if non-empty (mirrors
 # the Rust text-run branch shared by parse() and parse_until()).
 # ================================================================
-fn _shabda_push_text(nodes, input, start, end): i64 {
+fn _shabda_push_text(a, nodes, input, start, end): i64 {
     # Trim Unicode whitespace both ends (Rust str::trim).
     var pso[8];
     var peo[8];
@@ -649,7 +675,7 @@ fn _shabda_push_text(nodes, input, start, end): i64 {
     var s = load64(&pso);
     var e = load64(&peo);
     if (e > s) {
-        _shabda_vec_push(nodes, shabda_ssml_text(_shabda_ssml_unescape(input, s, e)));
+        _shabda_ssml_push_a(a, nodes, _shabda_ssml_text_a(a, _shabda_ssml_unescape(a, input, s, e)));
     }
     return 0;
 }
@@ -678,7 +704,7 @@ fn _shabda_ssml_find(input, len, from, lit): i64 {
 }
 
 #must_use
-fn _shabda_ssml_skip_special(input, len, pos, nodes): i64 {
+fn _shabda_ssml_skip_special(a, input, len, pos, nodes): i64 {
     var end = 0;
     if (_shabda_ssml_starts_with(input, len, pos, "<!--") == 1) {
         end = _shabda_ssml_find(input, len, pos + 4, "-->");
@@ -693,8 +719,8 @@ fn _shabda_ssml_skip_special(input, len, pos, nodes): i64 {
         _shabda_ssml_trim(input, pos + 9, end, &cso, &ceo);
         var cn = load64(&ceo) - load64(&cso);
         if (cn > 0) {
-            var cbuf = _shabda_copy_bytes_a(default_alloc(), input + load64(&cso), cn);
-            _shabda_vec_push(nodes, shabda_ssml_text(_shabda_str_new_a(default_alloc(), cbuf, cn)));
+            var cbuf = _shabda_copy_bytes_a(a, input + load64(&cso), cn);
+            _shabda_ssml_push_a(a, nodes, _shabda_ssml_text_a(a, _shabda_str_new_a(a, cbuf, cn)));
         }
         return end + 3;
     }
@@ -730,7 +756,7 @@ fn _shabda_ssml_skip_special(input, len, pos, nodes): i64 {
 # around it, so 255 of them around a text kept 255 copies of it.
 # ================================================================
 #must_use
-fn _shabda_parse_tag(input, len, pos, nodes, depth, in_phoneme): i64 {
+fn _shabda_parse_tag(a, input, len, pos, nodes, depth, in_phoneme): i64 {
     if (depth >= SHABDA_SSML_MAX_DEPTH) { return SHABDA_SSML_PARSE_ERR; }
     var tag_end = _shabda_find_tag_end(input, len, pos);
     if (tag_end < 0) { return SHABDA_SSML_PARSE_ERR; }   # unclosed tag bracket
@@ -762,48 +788,48 @@ fn _shabda_parse_tag(input, len, pos, nodes, depth, in_phoneme): i64 {
 
     # break
     if (_shabda_name_eq(input, cstart, name_len, "break") == 1) {
-        var dur = _shabda_parse_break_duration(input, astart, aend);
+        var dur = _shabda_parse_break_duration(a, input, astart, aend);
         if (dur == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
-        _shabda_vec_push(nodes, shabda_ssml_break(dur));
+        _shabda_ssml_push_a(a, nodes, _shabda_ssml_break_a(a, dur));
         return tag_end + 1;
     }
     # emphasis
     if (_shabda_name_eq(input, cstart, name_len, "emphasis") == 1) {
-        var level = _shabda_parse_emphasis_level(input, astart, aend);
+        var level = _shabda_parse_emphasis_level(a, input, astart, aend);
         if (self_closing == 1) {
-            _shabda_vec_push(nodes, shabda_ssml_emphasis(level, _shabda_vec_new()));
+            _shabda_ssml_push_a(a, nodes, _shabda_ssml_emphasis_a(a, level, _shabda_vec_new_a(a)));
             return tag_end + 1;
         }
-        var kids = _shabda_vec_new();
-        var np = _shabda_parse_until(input, len, tag_end + 1, "emphasis", kids, depth + 1, 0);
+        var kids = _shabda_vec_new_a(a);
+        var np = _shabda_parse_until(a, input, len, tag_end + 1, "emphasis", kids, depth + 1, 0);
         if (np == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
-        _shabda_vec_push(nodes, shabda_ssml_emphasis(level, kids));
+        _shabda_ssml_push_a(a, nodes, _shabda_ssml_emphasis_a(a, level, kids));
         return np;
     }
     # prosody
     if (_shabda_name_eq(input, cstart, name_len, "prosody") == 1) {
-        var rate = _shabda_parse_prosody_rate(input, astart, aend);
+        var rate = _shabda_parse_prosody_rate(a, input, astart, aend);
         var pct = f64_from(100);
         if (rate == SHABDA_RATE_PERCENT) {
-            pct = _shabda_parse_rate_percent(str_data(_shabda_extract_attr(input, astart, aend, "rate")));
+            pct = _shabda_parse_rate_percent(a, str_data(_shabda_extract_attr(a, input, astart, aend, "rate")));
         }
-        var pkids = _shabda_vec_new();
+        var pkids = _shabda_vec_new_a(a);
         var pnp = tag_end + 1;
         if (self_closing == 0) {
-            pnp = _shabda_parse_until(input, len, tag_end + 1, "prosody", pkids, depth + 1, 0);
+            pnp = _shabda_parse_until(a, input, len, tag_end + 1, "prosody", pkids, depth + 1, 0);
             if (pnp == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
         }
-        var pnode = shabda_ssml_prosody(rate, pkids);
-        if (rate == SHABDA_RATE_PERCENT) { pnode = shabda_ssml_prosody_percent(pct, pkids); }
-        _shabda_vec_push(nodes, pnode);
+        var pnode = _shabda_ssml_prosody_a(a, rate, pkids);
+        if (rate == SHABDA_RATE_PERCENT && pnode != 0) { store64(pnode + SHABDA_SSML_OFF_PERCENT, pct); }
+        _shabda_ssml_push_a(a, nodes, pnode);
         return pnp;
     }
     # phoneme
     if (_shabda_name_eq(input, cstart, name_len, "phoneme") == 1) {
         if (self_closing == 1) {
-            var ph = _shabda_extract_attr(input, astart, aend, "ph");
+            var ph = _shabda_extract_attr(a, input, astart, aend, "ph");
             if (ph != 0) {
-                _shabda_vec_push(nodes, shabda_ssml_text(ph));
+                _shabda_ssml_push_a(a, nodes, _shabda_ssml_text_a(a, ph));
             }
             return tag_end + 1;
         }
@@ -812,17 +838,17 @@ fn _shabda_parse_tag(input, len, pos, nodes, depth, in_phoneme): i64 {
         # an empty text, which still takes its place among the others.
         if (in_phoneme == 1) {
             var before = vec_len(nodes);
-            var inp = _shabda_parse_until(input, len, tag_end + 1, "phoneme", nodes, depth + 1, 1);
+            var inp = _shabda_parse_until(a, input, len, tag_end + 1, "phoneme", nodes, depth + 1, 1);
             if (inp == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
             if (_shabda_has_text(nodes, before) == 0) {
-                _shabda_vec_push(nodes, shabda_ssml_text(_shabda_str_new_a(default_alloc(), "", 0)));
+                _shabda_ssml_push_a(a, nodes, _shabda_ssml_text_a(a, _shabda_str_new_a(a, "", 0)));
             }
             return inp;
         }
-        var phkids = _shabda_vec_new();
-        var phnp = _shabda_parse_until(input, len, tag_end + 1, "phoneme", phkids, depth + 1, 1);
+        var phkids = _shabda_vec_new_a(a);
+        var phnp = _shabda_parse_until(a, input, len, tag_end + 1, "phoneme", phkids, depth + 1, 1);
         if (phnp == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
-        _shabda_vec_push(nodes, shabda_ssml_text(_shabda_children_to_text(phkids)));
+        _shabda_ssml_push_a(a, nodes, _shabda_ssml_text_a(a, _shabda_children_to_text(a, phkids)));
         return phnp;
     }
     # unknown tag
@@ -834,8 +860,8 @@ fn _shabda_parse_tag(input, len, pos, nodes, depth, in_phoneme): i64 {
     # text"). Through 3.1.2 only the first child was kept, so <p><s>One.</s>
     # <s>Two.</s></p> said "One." and dropped the rest. The tag's name is copied to a cstr,
     # for the closer to match.
-    var uname = _shabda_copy_bytes_a(default_alloc(), input + cstart, name_len);
-    return _shabda_parse_until(input, len, tag_end + 1, uname, nodes, depth + 1, in_phoneme);
+    var uname = _shabda_copy_bytes_a(a, input + cstart, name_len);
+    return _shabda_parse_until(a, input, len, tag_end + 1, uname, nodes, depth + 1, in_phoneme);
 }
 
 # 1 if one of nodes[from..] is a Text node.
@@ -856,11 +882,12 @@ fn _shabda_has_text(nodes, from): i64 {
 # SHABDA_SSML_MAX_DEPTH), `in_phoneme` as for _shabda_parse_tag.
 # ================================================================
 #must_use
-fn _shabda_parse_until(input, len, start, tag_name, nodes, depth, in_phoneme): i64 {
+fn _shabda_parse_until(a, input, len, start, tag_name, nodes, depth, in_phoneme): i64 {
     var pos = start;
     while (pos < len) {
+        if (_shabda_refused(a) == 1) { return SHABDA_SSML_PARSE_ERR; }
         var sp = SHABDA_SSML_NOT_SPECIAL;
-        if (load8(input + pos) == 60) { sp = _shabda_ssml_skip_special(input, len, pos, nodes); }
+        if (load8(input + pos) == 60) { sp = _shabda_ssml_skip_special(a, input, len, pos, nodes); }
         if (sp == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
         if (sp != SHABDA_SSML_NOT_SPECIAL) {
             pos = sp;
@@ -884,13 +911,13 @@ fn _shabda_parse_until(input, len, start, tag_name, nodes, depth, in_phoneme): i
                 # mismatched close — skip it
                 pos = tag_end + 1;
             } else {
-                var np = _shabda_parse_tag(input, len, pos, nodes, depth, in_phoneme);
+                var np = _shabda_parse_tag(a, input, len, pos, nodes, depth, in_phoneme);
                 if (np == SHABDA_SSML_PARSE_ERR) { return SHABDA_SSML_PARSE_ERR; }
                 pos = np;
             }
         } else {
             var text_end = _shabda_next_lt(input, len, pos);
-            _shabda_push_text(nodes, input, pos, text_end);
+            _shabda_push_text(a, nodes, input, pos, text_end);
             pos = text_end;
         }
     }
@@ -914,14 +941,20 @@ fn _shabda_next_lt(input, len, pos): i64 {
 # flattened into the top-level vec.
 # ================================================================
 #must_use
-fn shabda_ssml_parse(input): i64 {
+fn shabda_ssml_parse(input): i64 { return _shabda_ssml_parse_a(default_alloc(), input); }
+
+# shabda_ssml_parse, with every allocation drawn from Allocator `a`. A guard that is refused
+# one gives 0 as well, so ask it before taking that for a document that cannot be read.
+#must_use
+fn _shabda_ssml_parse_a(a, input): i64 {
     if (input == 0) { return 0; }
-    var nodes = _shabda_vec_new();
+    var nodes = _shabda_vec_new_a(a);
     var len = strlen(input);
     var pos = 0;
     while (pos < len) {
+        if (_shabda_refused(a) == 1) { return 0; }
         var sp = SHABDA_SSML_NOT_SPECIAL;
-        if (load8(input + pos) == 60) { sp = _shabda_ssml_skip_special(input, len, pos, nodes); }
+        if (load8(input + pos) == 60) { sp = _shabda_ssml_skip_special(a, input, len, pos, nodes); }
         if (sp == SHABDA_SSML_PARSE_ERR) { return 0; }
         if (sp != SHABDA_SSML_NOT_SPECIAL) {
             pos = sp;
@@ -934,20 +967,21 @@ fn shabda_ssml_parse(input): i64 {
                 pos = tag_end + 1;
             } elif (_shabda_is_speak(input, len, cstart) == 1) {
                 pos = tag_end + 1;
-                var np = _shabda_parse_until(input, len, pos, "speak", nodes, 1, 0);
+                var np = _shabda_parse_until(a, input, len, pos, "speak", nodes, 1, 0);
                 if (np == SHABDA_SSML_PARSE_ERR) { return 0; }
                 pos = np;
             } else {
-                var tnp = _shabda_parse_tag(input, len, pos, nodes, 0, 0);
+                var tnp = _shabda_parse_tag(a, input, len, pos, nodes, 0, 0);
                 if (tnp == SHABDA_SSML_PARSE_ERR) { return 0; }
                 pos = tnp;
             }
         } else {
             var text_end = _shabda_next_lt(input, len, pos);
-            _shabda_push_text(nodes, input, pos, text_end);
+            _shabda_push_text(a, nodes, input, pos, text_end);
             pos = text_end;
         }
     }
+    if (_shabda_refused(a) == 1) { return 0; }
     return nodes;
 }
 

@@ -36,6 +36,7 @@ fn _shabda_syllable_new_a(a, onset, nucleus, coda): i64 {
     if (onset == 0) { onset = _shabda_vec_new_a(a); }
     if (coda == 0) { coda = _shabda_vec_new_a(a); }
     var s = _shabda_alloc_a(a, SHABDA_SYLLABLE_SIZE);
+    if (s == 0) { return 0; }
     store64(s + SHABDA_SYLLABLE_ONSET, onset);
     store64(s + SHABDA_SYLLABLE_NUCLEUS, nucleus);
     store64(s + SHABDA_SYLLABLE_CODA, coda);
@@ -433,7 +434,9 @@ fn _shabda_syllabify_mode_a(a, phonemes, mode): i64 {
             coda = _shabda_slice_a(a, phonemes, nucleus_idx + 1, n);
         }
 
-        _shabda_vec_push_a(a, out, _shabda_syllable_new_a(a, onset, nucleus, coda));
+        var syllable = _shabda_syllable_new_a(a, onset, nucleus, coda);
+        if (syllable == 0) { return out; }                 # refused: see error.cyr
+        _shabda_vec_push_a(a, out, syllable);
         syl_idx = syl_idx + 1;
     }
 

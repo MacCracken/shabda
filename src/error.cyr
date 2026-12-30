@@ -33,6 +33,7 @@ var SHABDA_ERR_UNKNOWN_WORD         = 0x0202;   # UnknownWord(String)
 var SHABDA_ERR_UNSUPPORTED_LANGUAGE = 0x0203;   # UnsupportedLanguage(String)
 var SHABDA_ERR_RULE_ERROR           = 0x0204;   # RuleError(String)
 var SHABDA_ERR_DICT_PARSE           = 0x0205;   # DictParseError(String)
+var SHABDA_ERR_OUT_OF_MEMORY        = 0x0206;   # a refused allocation (3.5.0, not from the Rust)
 
 # ================================================================
 # Shared L0 constants (hoisted here so every module sees ONE definition — flat
@@ -98,6 +99,13 @@ fn shabda_err_dict_parse(): i64 {
     return sakshi_err_new(SHABDA_ERR_DICT_PARSE, ERR_CAT_PARSE);
 }
 
+# The Allocator of a conversion refused an allocation. Category ALLOC. (3.5.0; the Rust
+# aborts the process.)
+#must_use
+fn shabda_err_out_of_memory(): i64 {
+    return sakshi_err_new(SHABDA_ERR_OUT_OF_MEMORY, ERR_CAT_ALLOC);
+}
+
 # From<ShabdakoshError> — Rust folds every shabdakosh error into DictParseError.
 # Takes a packed shbdk error, returns a packed shabda DictParse error.
 #must_use
@@ -131,6 +139,7 @@ fn shabda_err_name(err): cstring {
     if (code == SHABDA_ERR_UNSUPPORTED_LANGUAGE) { return "unsupported language"; }
     if (code == SHABDA_ERR_RULE_ERROR)           { return "rule error"; }
     if (code == SHABDA_ERR_DICT_PARSE)           { return "dictionary parse error"; }
+    if (code == SHABDA_ERR_OUT_OF_MEMORY)        { return "out of memory"; }
     if (code == 0)                                { return "ok"; }
     return "unknown error";
 }
@@ -246,29 +255,94 @@ fn shabda_ws_len_before(buf, start, end): i64 {
 # `vec_push_a` and `str_builder_add_cstr_a` give -1), and for `str_cstr` and
 # `str_lower_cstr`, which copy onto the default heap with no `_a` form at all.
 #
-# A refused allocation ends the process, wherever it comes, as it does in the stdlib's
-# vec_push: a conversion has no error that says so, and going on would either write
-# through address 0 or give the caller the events of part of its text. So every allocation
-# in the library goes through these helpers. Through 3.2.0 most did not, and a conversion
-# whose Allocator refused faulted or returned ok with events missing.
+# WHEN AN ALLOCATION IS REFUSED (3.5.0). A conversion returns shabda_err_out_of_memory().
+# Some 330 calls between the conversion and the refused one would each have to pass it on, so
+# it does not travel that way:
+#
+#   - A conversion makes a guard on its own stack: a copy of the caller's Allocator, with room
+#     behind it for a note and for one empty vec, builder, Str, event and text. It gives the
+#     guard, not the caller's Allocator, to everything below it.
+#   - When an allocation through a guard is refused, the helper here writes the note, makes the
+#     guard refuse every later one, and gives the caller the guard's empty object of the kind
+#     asked for. Pushing to it does nothing, because growing it is refused, and reading it ends
+#     every loop that goes by its length.
+#   - So the functions in between run to their end quickly, with less or nothing in hand. What
+#     they make is thrown away: the conversion looks at the note and returns the error.
+#
+# What such a function must keep to: it may not read or write an element that it did not find
+# by the length of the same vec. Two vecs filled side by side can differ in length, and an
+# element just pushed can be missing. Where one has to, it asks _shabda_refused(a) first. A
+# raw block (_shabda_alloc_a) is 0. tests/refused.tcyr refuses every allocation in turn.
+#
+# Through 3.4.0 a refusal ended the process, and through 3.2.0 it faulted or gave back part of
+# the text. It still ends the process in the functions that have no error to return, such as
+# shabda_normalize, and in the constructors: an Allocator that is no guard has no note.
+#
+# So every allocation in the library goes through these helpers.
 # ================================================================
+var SHABDA_GUARD_NOTE  = 40;    # 1 once an allocation was refused
+var SHABDA_GUARD_ZEROS = 48;    # 16 bytes of 0: the empty text, and the data of the rest
+var SHABDA_GUARD_VEC   = 64;    # an empty vec: data, length 0, capacity 0
+var SHABDA_GUARD_SB    = 88;    # an empty builder of normalize.cyr: data, length 0, capacity 1
+var SHABDA_GUARD_STR   = 112;   # an empty Str
+var SHABDA_GUARD_EVENT = 128;   # an event of no length
+var SHABDA_GUARD_SIZE  = 160;
 
-# End the process over a refused allocation, writing `msg` (`n` bytes) to stderr
-# and exiting with status 1. The whole process: a bare exit ends only the calling
-# thread on Linux, and a server would go on without the worker that converted.
-fn _shabda_alloc_refused(msg, n): i64 {
+# What a guard has where an Allocator has its reset. It also tells a guard from any other
+# Allocator. Nothing in the library resets one.
+fn _shabda_guard_mark(state): i64 { return 0; }
+
+# What a guard has for alloc and realloc once an allocation was refused.
+fn _shabda_guard_no_alloc(state, size): i64 { return 0; }
+
+fn _shabda_guard_no_realloc(state, old, old_size, new_size): i64 { return 0; }
+
+# Make the SHABDA_GUARD_SIZE bytes at `g` a guard over Allocator `a`. Returns g.
+fn _shabda_guard(g, a): i64 {
+    store64(g, load64(a));
+    store64(g + 8, load64(a + 8));
+    store64(g + 16, load64(a + 16));
+    store64(g + 24, &_shabda_guard_mark);
+    store64(g + 32, load64(a + 32));
+    var i = SHABDA_GUARD_NOTE;
+    while (i < SHABDA_GUARD_SIZE) { store64(g + i, 0); i = i + 8; }
+    store64(g + SHABDA_GUARD_VEC, g + SHABDA_GUARD_ZEROS);
+    store64(g + SHABDA_GUARD_SB, g + SHABDA_GUARD_ZEROS);
+    store64(g + SHABDA_GUARD_SB + 16, 1);
+    store64(g + SHABDA_GUARD_STR, g + SHABDA_GUARD_ZEROS);
+    return g;
+}
+
+# 1 when `a` is a guard that was refused an allocation.
+#must_use
+fn _shabda_refused(a): i64 {
+    if (load64(a + 24) != &_shabda_guard_mark) { return 0; }
+    return load64(a + SHABDA_GUARD_NOTE);
+}
+
+# Allocator `a` refused an allocation. A guard notes it, and refuses from now on. Any other
+# ends the process: `msg` (`n` bytes) goes to stderr, and the status is 1. The whole process:
+# a bare exit ends only the calling thread on Linux, and a server would go on without the
+# worker that converted.
+fn _shabda_alloc_refused(a, msg, n): i64 {
+    if (load64(a + 24) == &_shabda_guard_mark) {
+        store64(a, &_shabda_guard_no_alloc);
+        store64(a + 8, &_shabda_guard_no_realloc);
+        store64(a + SHABDA_GUARD_NOTE, 1);
+        return 0;
+    }
     syscall(SYS_WRITE, 2, msg, n);
     sys_exit_group(1);
     return 0;
 }
 
-# `n` bytes from `a`, never 0.
+# `n` bytes from `a`. 0 only from a guard that is refused them.
 #must_use
 fn _shabda_alloc_a(a, n): i64 {
     var size = n;
     if (size < 1) { size = 1; }
     var p = alloc_via(a, size);
-    if (p == 0) { _shabda_alloc_refused("shabda: alloc failed\n", 21); }
+    if (p == 0) { _shabda_alloc_refused(a, "shabda: alloc failed\n", 21); }
     return p;
 }
 
@@ -276,7 +350,10 @@ fn _shabda_alloc_a(a, n): i64 {
 #must_use
 fn _shabda_vec_new_a(a): i64 {
     var v = vec_new_a(a);
-    if (v == 0) { _shabda_alloc_refused("vec: alloc failed\n", 18); }
+    if (v == 0) {
+        _shabda_alloc_refused(a, "vec: alloc failed\n", 18);
+        return a + SHABDA_GUARD_VEC;
+    }
     return v;
 }
 
@@ -287,13 +364,16 @@ fn _shabda_vec_cap_a(a, n): i64 {
     var cap = n;
     if (cap < 0) { cap = 0; }
     var v = vec_with_capacity_a(a, cap);
-    if (v == 0) { _shabda_alloc_refused("vec: alloc failed\n", 18); }
+    if (v == 0) {
+        _shabda_alloc_refused(a, "vec: alloc failed\n", 18);
+        return a + SHABDA_GUARD_VEC;
+    }
     return v;
 }
 
-# vec_push(v, val) with the grow drawn from `a`.
+# vec_push(v, val) with the grow drawn from `a`. When a guard is refused it, `val` is dropped.
 fn _shabda_vec_push_a(a, v, val): i64 {
-    if (vec_push_a(a, v, val) < 0) { _shabda_alloc_refused("vec: alloc failed\n", 18); }
+    if (vec_push_a(a, v, val) < 0) { _shabda_alloc_refused(a, "vec: alloc failed\n", 18); }
     return 0;
 }
 
@@ -307,18 +387,19 @@ fn _shabda_vec_new(): i64 { return _shabda_vec_new_a(default_alloc()); }
 
 fn _shabda_vec_push(v, val): i64 { return _shabda_vec_push_a(default_alloc(), v, val); }
 
-# str_builder_new() with the builder and its buffer drawn from `a`; never 0.
+# str_builder_new() with the builder and its buffer drawn from `a`; never 0. No conversion
+# uses one, so there is no empty one in a guard, and a refusal ends the process.
 #must_use
 fn _shabda_str_builder_a(a): i64 {
     var sb = str_builder_new_a(a);
-    if (sb == 0) { _shabda_alloc_refused("str_builder: alloc failed\n", 26); }
+    if (sb == 0) { _shabda_alloc_refused(default_alloc(), "str_builder: alloc failed\n", 26); }
     return sb;
 }
 
 # str_builder_add_cstr(sb, cstr) with the grow drawn from `a`.
 fn _shabda_sb_add_cstr_a(a, sb, cstr): i64 {
     if (str_builder_add_cstr_a(a, sb, cstr) < 0) {
-        _shabda_alloc_refused("str_builder: alloc failed\n", 26);
+        _shabda_alloc_refused(default_alloc(), "str_builder: alloc failed\n", 26);
     }
     return 0;
 }
@@ -327,7 +408,7 @@ fn _shabda_sb_add_cstr_a(a, sb, cstr): i64 {
 #must_use
 fn _shabda_str_build_a(a, sb): Str {
     var s = str_builder_build_a(a, sb);
-    if (s == 0) { _shabda_alloc_refused("str_builder: alloc failed\n", 26); }
+    if (s == 0) { _shabda_alloc_refused(default_alloc(), "str_builder: alloc failed\n", 26); }
     return s;
 }
 
@@ -335,6 +416,7 @@ fn _shabda_str_build_a(a, sb): Str {
 #must_use
 fn _shabda_copy_bytes_a(a, p, n): cstring {
     var buf = _shabda_alloc_a(a, n + 1);
+    if (buf == 0) { return a + SHABDA_GUARD_ZEROS; }
     memcpy(buf, p, n);
     store8(buf + n, 0);
     return buf;
@@ -344,7 +426,10 @@ fn _shabda_copy_bytes_a(a, p, n): cstring {
 #must_use
 fn _shabda_str_new_a(a, p, n): Str {
     var s = str_new_a(a, p, n);
-    if (s == 0) { _shabda_alloc_refused("shabda: alloc failed\n", 21); }
+    if (s == 0) {
+        _shabda_alloc_refused(a, "shabda: alloc failed\n", 21);
+        return a + SHABDA_GUARD_STR;
+    }
     return s;
 }
 
@@ -360,6 +445,7 @@ fn _shabda_str_cstr_a(a, s): i64 {
 fn _shabda_ascii_lower_a(a, s): i64 {
     var n = strlen(s);
     var dst = _shabda_copy_bytes_a(a, s, n);
+    if (_shabda_refused(a) == 1) { return dst; }
     var i = 0;
     while (i < n) {
         var c = load8(dst + i);

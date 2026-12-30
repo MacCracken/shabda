@@ -1,0 +1,384 @@
+# tests/refused.tcyr: a conversion whose memory is refused says so and leaves nothing behind.
+#
+# Every conversion here runs once with all the memory it wants, which counts its allocations.
+# Then it runs again for each of them, with that one refused, in two ways: alone, as when a
+# large block is refused and a smaller one after it is not, and with every later one, as when
+# an arena is full. Each time it must return shabda_err_out_of_memory(), leave the caller's
+# out-parameter as it was, and write nothing outside the blocks it was given.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/svara.cyr"
+include "lib/varna.cyr"
+include "lib/shabdakosh.cyr"
+include "src/error.cyr"
+include "src/normalize.cyr"
+include "src/syllable.cyr"
+include "src/heteronym.cyr"
+include "src/ssml.cyr"
+include "src/rules.cyr"
+include "src/prosody.cyr"
+include "src/validate.cyr"
+include "src/engine.cyr"
+
+alloc_init();
+
+# ---- an Allocator that refuses ------------------------------------------------
+# Its state: where its memory is, how much there is and how much is given out, how many
+# blocks were asked for, which one to refuse (0 none), and whether to refuse the rest too.
+# A block is its size, its bytes, and a word that nobody may write.
+var RF_BASE  = 0;
+var RF_CAP   = 8;
+var RF_USED  = 16;
+var RF_COUNT = 24;
+var RF_AT    = 32;
+var RF_REST  = 40;
+var RF_MARK  = 0x5A5AA5A5C3C33C3C;
+
+fn rf_alloc(st, size): i64 {
+    var n = load64(st + RF_COUNT) + 1;
+    store64(st + RF_COUNT, n);
+    var at = load64(st + RF_AT);
+    if (at > 0) {
+        if (n == at) { return 0; }
+        if (n > at && load64(st + RF_REST) == 1) { return 0; }
+    }
+    var body = (size + 7) & (0 - 8);
+    var used = load64(st + RF_USED);
+    if (used + body + 16 > load64(st + RF_CAP)) { return 0; }
+    var p = load64(st + RF_BASE) + used;
+    store64(p, body);
+    # not zero: a block of an arena that was reset holds what was there
+    var i = 0;
+    while (i < body) { store64(p + 8 + i, 0x7171717171717171); i = i + 8; }
+    store64(p + 8 + body, RF_MARK);
+    store64(st + RF_USED, used + body + 16);
+    return p + 8;
+}
+
+fn rf_realloc(st, old, old_size, new_size): i64 {
+    var p = rf_alloc(st, new_size);
+    if (p == 0) { return 0; }
+    if (old != 0) { memcpy(p, old, old_size); }
+    return p;
+}
+
+fn rf_free(st, p): i64 { return 0; }
+
+fn rf_reset(st): i64 {
+    store64(st + RF_USED, 0);
+    store64(st + RF_COUNT, 0);
+    return 0;
+}
+
+# 1 when no word between the blocks was written.
+fn rf_whole(st): i64 {
+    var at = 0;
+    while (at < load64(st + RF_USED)) {
+        var p = load64(st + RF_BASE) + at;
+        var body = load64(p);
+        if (body < 0 || at + body + 16 > load64(st + RF_USED)) { return 0; }
+        if (load64(p + 8 + body) != RF_MARK) { return 0; }
+        at = at + body + 16;
+    }
+    return 1;
+}
+
+fn rf_new(cap): i64 {
+    var st = alloc(48);
+    store64(st + RF_BASE, alloc(cap));
+    store64(st + RF_CAP, cap);
+    store64(st + RF_AT, 0);
+    store64(st + RF_REST, 0);
+    var x = rf_reset(st);
+    return allocator_new(&rf_alloc, &rf_realloc, &rf_free, &rf_reset, st);
+}
+
+var RF = rf_new(4194304);
+var ST = allocator_state(RF);
+var OOM = shabda_err_out_of_memory();
+
+# ---- the engines and what they say ----------------------------------------------
+var LANGS = 6;
+var ENGINES: i64[6];
+var li = 0;
+while (li < LANGS) { store64(&ENGINES + li * 8, shabda_g2p_new(li)); li = li + 1; }
+
+fn ev_hash(events): i64 {
+    var h = 1469598103934665603;
+    var n = vec_len(events);
+    var i = 0;
+    while (i < n) {
+        var ev = vec_get(events, i);
+        h = (h ^ SvPhonemeEvent_phoneme(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_duration(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_stress(ev)) * 1099511628211;
+        h = (h ^ SvPhonemeEvent_tone(ev)) * 1099511628211;
+        i = i + 1;
+    }
+    return (h ^ n) * 1099511628211;
+}
+
+var TRIED = 0;           # refusals tried, over all the texts
+
+# Convert `text` with each of its allocations refused in turn. Returns how many times
+# something was not as it should be.
+fn refuse_each(lang, text, options): i64 {
+    var e = load64(&ENGINES + lang * 8);
+    var slot[8];
+    store64(ST + RF_AT, 0);
+    reset_via(RF);
+    if (shabda_convert_with_a(RF, e, text, options, &slot) != 0) { return 1000000; }
+    var want = ev_hash(load64(&slot));
+    var n = load64(ST + RF_COUNT);
+    var bad = 0;
+    if (n == 0 || rf_whole(ST) == 0) { bad = bad + 1; }
+    var k = 1;
+    while (k <= n) {
+        var rest = 0;
+        while (rest < 2) {
+            store64(ST + RF_AT, k);
+            store64(ST + RF_REST, rest);
+            reset_via(RF);
+            store64(&slot, 0x1234567);
+            var err = shabda_convert_with_a(RF, e, text, options, &slot);
+            if (err != OOM) { bad = bad + 1; }
+            if (load64(&slot) != 0x1234567) { bad = bad + 1; }
+            if (rf_whole(ST) == 0) { bad = bad + 1; }
+            # and after the refusal it asked for nothing more
+            if (load64(ST + RF_COUNT) != k) { bad = bad + 1; }
+            TRIED = TRIED + 1;
+            rest = rest + 1;
+        }
+        k = k + 1;
+    }
+    # and the engine converts as before
+    store64(ST + RF_AT, 0);
+    reset_via(RF);
+    if (shabda_convert_with_a(RF, e, text, options, &slot) != 0) { return bad + 1; }
+    if (ev_hash(load64(&slot)) != want) { bad = bad + 1; }
+    return bad;
+}
+
+var O_MARKED = shabda_convert_options_with_emphasis(0, 1);
+var O_ALL = shabda_convert_options_with_speaking_rate(O_MARKED, f64_from(120));
+O_ALL = shabda_convert_options_with_timing(O_ALL, shabda_timing_new(f64_from(2), f64_from(1), f64_from(3)));
+
+test_group("English: every allocation refused in turn");
+assert_eq(refuse_each(0, "Hello.", 0), 0, "one word");
+assert_eq(refuse_each(0, "The quick brown fox jumps over the lazy dog, then runs far away.", 0), 0, "a sentence");
+assert_eq(refuse_each(0, "I read it; to read is to live. The wind will wind.", 0), 0, "words with two readings");
+assert_eq(refuse_each(0, "Dr. Smith of Elm St. met Mrs. Jones, e.g. at 5 p.m. etc.", 0), 0, "abbreviations");
+assert_eq(refuse_each(0, "NASA, the FBI and the U.S.A. use HTTPS & TCP.", 0), 0, "acronyms, spelled and said");
+assert_eq(refuse_each(0, "In 1995, 1,024 of 3.14 cost $5.05, 25% on the 21st at 10:05, -7 or 007.", 0), 0, "numbers");
+assert_eq(refuse_each(0, "$3 million, 1980s, 10-20, 1500 BC, 123456789012345678901234567890.", 0), 0, "more numbers");
+assert_eq(refuse_each(0, "Zyxwvutian blorptastically unphotographable qwertyishness ity-ical borfed.", 0), 0,
+  "words that no list has");
+assert_eq(refuse_each(0, "The naïve café, Zoë's rôle, 日本 and \xC3\x28 \xFF.", 0), 0,
+  "accents, and bytes that are no text");
+assert_eq(refuse_each(0, "This is AMAZING and *really* good NEWS, *x1* and *!*.", O_MARKED), 0, "emphasis");
+assert_eq(refuse_each(0, "This is AMAZING, and *really* slow.", O_ALL), 0, "emphasis, a rate and a timing");
+
+test_group("the other languages: every allocation refused in turn");
+assert_eq(refuse_each(1, "¿Dónde está el pingüino? El niño corre, y el perro guía 3 llamas.", 0), 0, "Spanish");
+var DE_TEXT = "Der verrückte Löwe entdeckte zwei Eichhörnchen, natürlich in Königsberg.";
+assert_eq(refuse_each(2, DE_TEXT, 0), 0, "German");
+assert_eq(refuse_each(2, "ein aa ua oa aeiouaeiouaeiouaeiouaeiouaeiou bekommen zerstören erigieren", 0), 0,
+  "German with more vowels than a list has room for");
+assert_eq(refuse_each(3, "नमस्ते दुनिया, यह ज्ञान है। ॐ namaste chhota", 0), 0, "Hindi");
+assert_eq(refuse_each(4, "السَّلَامُ عَلَيْكُمْ وَالكِتَابُ قالوا مدرسةٌ salaam sharh", 0), 0, "Arabic");
+assert_eq(refuse_each(4, "\xD9\x8E\xD9\x90 \xD9\x8B", 0), 0, "Arabic marks without a letter");
+assert_eq(refuse_each(5, "धर्मक्षेत्रे कुरुक्षेत्रे कृष्ण saṃskṛtam", 0), 0, "Sanskrit");
+
+test_group("options of its own");
+fn refuse_default(lang, text): i64 {
+    var e = load64(&ENGINES + lang * 8);
+    var slot[8];
+    store64(ST + RF_AT, 0);
+    reset_via(RF);
+    if (shabda_convert_a(RF, e, text, &slot) != 0) { return 1000000; }
+    var n = load64(ST + RF_COUNT);
+    var bad = 0;
+    var k = 1;
+    while (k <= n) {
+        store64(ST + RF_AT, k);
+        store64(ST + RF_REST, 1);
+        reset_via(RF);
+        store64(&slot, 77);
+        if (shabda_convert_a(RF, e, text, &slot) != OOM) { bad = bad + 1; }
+        if (load64(&slot) != 77 || rf_whole(ST) == 0) { bad = bad + 1; }
+        k = k + 1;
+    }
+    return bad;
+}
+assert_eq(refuse_default(0, "Hello world."), 0, "shabda_convert_a");
+
+test_group("SSML: every allocation refused in turn");
+fn refuse_ssml(lang, doc): i64 {
+    var e = load64(&ENGINES + lang * 8);
+    var slot[8];
+    store64(ST + RF_AT, 0);
+    reset_via(RF);
+    if (_shabda_convert_ssml_a(RF, e, doc, &slot) != 0) { return 1000000; }
+    # the same as from the default heap
+    var heap[8];
+    if (shabda_convert_ssml(e, doc, &heap) != 0) { return 2000000; }
+    var bad = ev_hash(load64(&slot)) != ev_hash(load64(&heap));
+    var n = load64(ST + RF_COUNT);
+    var k = 1;
+    while (k <= n) {
+        var rest = 0;
+        while (rest < 2) {
+            store64(ST + RF_AT, k);
+            store64(ST + RF_REST, rest);
+            reset_via(RF);
+            store64(&slot, 0x1234567);
+            if (_shabda_convert_ssml_a(RF, e, doc, &slot) != OOM) { bad = bad + 1; }
+            if (load64(&slot) != 0x1234567 || rf_whole(ST) == 0) { bad = bad + 1; }
+            if (load64(ST + RF_COUNT) != k) { bad = bad + 1; }
+            TRIED = TRIED + 1;
+            rest = rest + 1;
+        }
+        k = k + 1;
+    }
+    return bad;
+}
+assert_eq(refuse_ssml(0, "<speak>Hello <break time='1.5s'/> world.</speak>"), 0, "a break");
+var DOC = "<speak>One <emphasis level='strong'>big &amp; <x>AT&#x26;T</x></emphasis><break time='2.5ms'/>"
+    + "<break strength='weak'/><prosody rate='120%'>word <phoneme ph='x'>a b<!--c--><![CDATA[ d ]]></phoneme>"
+    + "<phoneme><b/><phoneme> </phoneme></phoneme></prosody><prosody rate='slow'/><emphasis/>end.</speak>";
+assert_eq(refuse_ssml(0, DOC), 0, "every element");
+assert_eq(refuse_ssml(2, "<prosody rate='fast'>Schöne <emphasis level='none'>GRÜSSE</emphasis></prosody>"), 0,
+  "German");
+
+test_group("streaming: every allocation refused in turn, and no word half made");
+var SAID: i64[64];        # what the callback got, word by word, with all the memory it wants
+var SAID_N = 0;
+var HEARD = 0;            # words the callback got in this run
+var HALF = 0;             # of those, how many were not the word of the whole run
+var LISTEN = 0;           # 1: compare with SAID, 0: fill it
+fn on_word(word, events): i64 {
+    var h = ev_hash(events);
+    if (LISTEN == 0) { store64(&SAID + HEARD * 8, h); } elif (load64(&SAID + HEARD * 8) != h) { HALF = HALF + 1; }
+    HEARD = HEARD + 1;
+    return 0;
+}
+fn refuse_stream(lang, text): i64 {
+    var e = load64(&ENGINES + lang * 8);
+    store64(ST + RF_AT, 0);
+    reset_via(RF);
+    LISTEN = 0;
+    HEARD = 0;
+    if (_shabda_convert_streaming_a(RF, e, text, &on_word) != 0) { return 1000000; }
+    SAID_N = HEARD;
+    LISTEN = 1;
+    var n = load64(ST + RF_COUNT);
+    var bad = 0;
+    var last = 0;
+    var k = 1;
+    while (k <= n) {
+        var rest = 0;
+        while (rest < 2) {
+            store64(ST + RF_AT, k);
+            store64(ST + RF_REST, rest);
+            reset_via(RF);
+            HEARD = 0;
+            HALF = 0;
+            if (_shabda_convert_streaming_a(RF, e, text, &on_word) != OOM) { bad = bad + 1; }
+            if (HALF > 0 || HEARD >= SAID_N || rf_whole(ST) == 0) { bad = bad + 1; }
+            if (load64(ST + RF_COUNT) != k) { bad = bad + 1; }
+            TRIED = TRIED + 1;
+            rest = rest + 1;
+        }
+        # the later the refusal, the more words were said
+        if (HEARD < last) { bad = bad + 1; }
+        last = HEARD;
+        k = k + 1;
+    }
+    if (last != SAID_N - 1) { bad = bad + 1; }
+    return bad;
+}
+assert_eq(refuse_stream(0, "Zorple, the F.B.I. saw 7 blue cafés. Then we left."), 0, "English");
+assert_eq(refuse_stream(4, "السَّلَامُ عَلَيْكُمْ, وَالكِتَابُ."), 0, "Arabic");
+
+test_group("a guard");
+# What the library's functions are given in place of the caller's Allocator (src/error.cyr).
+fn guard_checks(): i64 {
+    var g[160];
+    store64(ST + RF_AT, 3);
+    store64(ST + RF_REST, 0);
+    reset_via(RF);
+    var a = _shabda_guard(&g, RF);
+    var v = _shabda_vec_new_a(a);
+    _shabda_vec_push_a(a, v, 5);
+    assert_eq(_shabda_refused(a), 0, "nothing was refused yet");
+    var none = _shabda_vec_new_a(a);
+    assert_eq(_shabda_refused(a), 1, "the third request was, and it is noted");
+    _shabda_vec_push_a(a, none, 1);
+    assert_eq(vec_len(none), 0, "a push to the empty vec does nothing");
+    assert_eq(_shabda_alloc_a(a, 8), 0, "a raw block is 0, though the Allocator has one");
+    assert_eq(strlen(_shabda_copy_bytes_a(a, "text", 4)), 0, "a copy is the empty text");
+    var sb = _shabda_sb_new_a(a);
+    _shabda_sb_push_cstr_a(a, sb, "text");
+    assert_eq(strlen(_shabda_sb_cstr(sb)), 0, "and so is what a builder holds");
+    assert_eq(str_len(_shabda_str_new_a(a, "text", 4)), 0, "and a Str");
+    _shabda_vec_push_a(a, v, 6);
+    assert_eq(vec_get(v, 0) * 10 + vec_get(v, 1), 56, "a vec from before keeps its elements and its room");
+    assert_eq(load64(ST + RF_COUNT), 3, "the Allocator was asked for nothing more");
+    return 0;
+}
+var gc = guard_checks();
+
+# A word longer than a guard: its copy in small letters is refused, and what lies behind the
+# guard on the stack stays as it is. The words "AAAA..." there would be changed to "aaaa...".
+fn long_word(): i64 {
+    var fence[1024];
+    memset(&fence, 65, 1024);
+    var word[601];
+    memset(&word, 81, 600);
+    store8(&word + 600, 0);
+    var bad = refuse_each(0, &word, 0);
+    var i = 0;
+    while (i < 1024) { if (load8(&fence + i) != 65) { bad = bad + 1; } i = i + 1; }
+    return bad;
+}
+assert_eq(long_word(), 0, "a word of 600 letters");
+
+test_group("a refusal ends a long text at once");
+# 16,000 words. A word is read against the three before it that are no pause; with nothing to
+# keep them in, that looked through all of them. So the refusal comes at the first word.
+var LONG = alloc(80001);
+var w = 0;
+while (w < 16000) { memcpy(LONG + w * 5, "zorb ", 5); w = w + 1; }
+store8(LONG + 80000, 0);
+var BIG = rf_new(268435456);
+var BST = allocator_state(BIG);
+var bslot[8];
+var t0 = now_ns();
+assert_eq(shabda_convert_a(BIG, load64(&ENGINES), LONG, &bslot), 0, "with its memory it converts");
+var whole = now_ns() - t0;
+var bn = load64(BST + RF_COUNT);
+var worst = 0;
+var part = 1;
+while (part < 20) {
+    store64(BST + RF_AT, bn / 20 * part);
+    store64(BST + RF_REST, 1);
+    reset_via(BIG);
+    t0 = now_ns();
+    if (shabda_convert_a(BIG, load64(&ENGINES), LONG, &bslot) != OOM) { worst = 1 << 60; }
+    var took = now_ns() - t0;
+    if (took > worst) { worst = took; }
+    part = part + 1;
+}
+assert_lt(worst, whole * 4, "refused anywhere, it takes no longer than a whole conversion, four times at most");
+
+test_group("the error");
+assert_eq(shabda_is_err(OOM), 1, "it is an error");
+assert_streq(shabda_err_name(OOM), "out of memory", "and says which");
+assert_neq(OOM, shabda_err_invalid_input(), "not the one of a text it cannot take");
+assert_gt(TRIED, 5000, "thousands of refusals were tried");
+
+var rc = assert_summary();
+if (rc > 255) { rc = 255; }
+syscall(SYS_EXIT, rc);

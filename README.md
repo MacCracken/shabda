@@ -1,6 +1,6 @@
 # shabda
 
-[![version](https://img.shields.io/badge/version-3.4.0-blue.svg)](VERSION)
+[![version](https://img.shields.io/badge/version-3.5.0-blue.svg)](VERSION)
 [![license](https://img.shields.io/badge/license-GPL--3.0--only-green.svg)](LICENSE)
 [![language](https://img.shields.io/badge/language-CYRIUS-orange.svg)](cyrius.cyml)
 
@@ -30,7 +30,7 @@ phoneme-inventory validation.
 - **Validation** — varna-backed phoneme-inventory and phonotactics validation with per-language IPA mapping (always compiled — no feature gate).
 - **Streaming & audio** — `shabda_convert_streaming` runs a word-by-word `fnptr` callback; `shabda_speak` renders straight to audio samples through svara in one call.
 - **Server use** — `shabda_convert_a` / `shabda_convert_with_a` draw every allocation from a caller's Allocator, so an arena reset per request gets all of it back. A conversion only reads the engine, so threads can share one, each converting into its own arena. The other calls can run inside an allocation scope (`alloc_push`, cyrius 6.7.19): the tables shabda keeps between calls stay out of it. What a text from outside can cost is under [Text from outside](#text-from-outside).
-- **Sakshi errors** — fallible functions return a sakshi packed-i64 code (`0 == ok`, test with `shabda_is_err`) and write their result to an out-param pointer. No text makes a call fail in any other way; an allocation that is refused ends the process.
+- **Sakshi errors** — fallible functions return a sakshi packed-i64 code (`0 == ok`, test with `shabda_is_err`) and write their result to an out-param pointer. No text makes a call fail in any other way, and a conversion that runs out of memory returns an error too.
 
 ## Quick Start
 
@@ -94,18 +94,17 @@ caller's to limit, because a text costs what it asks for:
 
 - **Time and memory grow with the length, and no faster.** The most that was found for one byte of
   text is 11.5 events and 3.2 KB of memory. English prose gives about one event and 0.2 KB.
-- **A text of more than 256 MB ends the process** with status 1, whatever the Allocator: its characters go
-  into one vec with room for one a byte, and a vec holds 268,435,456. More events than that end it too.
+- **A text of more than 256 MB is that error too**, whatever the Allocator: its characters go into one vec with room
+  for one a byte, and a vec holds 268,435,456. So are more events than that.
 - **Limit the events, or the seconds of audio, as well as the bytes.** Groups of digits are the
   densest text: 4,085 bytes of `777777777777777777 ` are 43,644 events, where prose of that length has
   about 3,700.
 - **`shabda_speak` keeps its samples in memory**, and refuses speech longer than one vec of samples
   holds: 268,435,456 of them, 101 minutes at 44.1 kHz. A text just short of that takes several
   gigabytes.
-- **An allocation of shabda's own that is refused ends the process** with status 1 and a line on
-  stderr, whichever thread asked for it; that covers every conversion. Give `shabda_convert_a` an
-  Allocator that grows. What svara allocates in `shabda_speak`, and shabdakosh in `shabda_g2p_new`, is
-  not covered: a refusal there gives an error code, or a fault in an allocation scope that cannot grow.
+- **A conversion whose memory is refused returns `shabda_err_out_of_memory()`** (3.5.0), so an arena can be the limit.
+  Not covered are what svara allocates in `shabda_speak` and shabdakosh in `shabda_g2p_new`: a refusal there gives an
+  error code or a fault. [The guide on errors](docs/guides/error-handling.md) has the rest.
 - **An SSML document sets its own pauses.** One `<break>` can ask for 49 days. `shabda_convert_ssml`
   gives the event it asks for; add up the durations before rendering a document that comes from
   outside. (`shabda_speak` takes plain text, and counts by itself.)
@@ -192,7 +191,7 @@ Direct dependencies (git+tag):
 
 ## Tests & Benchmarks
 
-- **1,712 assertions** across 13 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), hostile (213, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
+- **1,753 assertions** across 14 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), refused (40, every allocation of 25 texts refused in turn), hostile (214, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
 - **Benchmarks** (`tests/shabda.bcyr`, x86_64, cyrius 6.7.24, fastest of 24 on a busy machine): `g2p_hello_world` 10.0 µs, `g2p_sentence` 48.6 µs, `g2p_sentence_arena` (through `shabda_convert_a`) 44.7 µs, `speak_hello` 3.41 ms, `speak_sentence` 10.7 ms, `dict_english_construction` 14.6 ms (about 2.5 times that since 3.4.0, with shabdakosh's larger list), `dict_lookup_hit` 148 ns, `dict_lookup_miss` 158 ns. Figures from different sessions on this machine can differ by a factor of 2 with its load; compare builds only within one session (see `docs/development/state.md`).
 
 ## Consumers

@@ -46,21 +46,6 @@ in the dictionary changes.
 dictionary](https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict), 126,052
 different words.
 
-### 2. An error when the memory runs out
-
-**Wrong today.** Whatever Allocator a conversion is given, a refused allocation ends the whole process with status 1. For a
-game that lets a figure speak, that ends the game. kiran 2.0.0 asks for an error and has a stand-in until then
-([the issue](issues/2026-12-30-a-refused-allocation-ends-the-game.md)).
-
-**First step.** Choose how the refusal travels. Some 330 calls in `src/` rely on memory being there, and the helpers in
-`src/error.cyr` are the one place they all go through. Either every caller passes the refusal on, or the conversion's
-Allocator is wrapped in one that notes the first refusal and serves the rest from a small reserve, and the loops over words
-stop at the note.
-
-**Done when** `shabda_convert_a` and `shabda_convert_with_a` return an error for a refusal at every single allocation of a
-set of texts, tried one by one, with nothing written outside their buffers; `shabda_g2p_new` does so too or says why not; and
-no conversion that has its memory changes.
-
 ## Waiting
 
 ### Questions, statements and phrase ends
@@ -123,6 +108,11 @@ its measurement. Still open, each with what it waits for:
   - **svara: no limit before rendering.** `svara_sequence_render` renders every phoneme and keeps
     the samples before it adds up whether the result fits. `shabda_speak_with` counts first (finding
     11). When svara does, that count can go.
+- **shabdakosh: a dictionary that needs no loading.** `shabda_g2p_new` crashes when it is refused some of the memory of the
+  English dictionary, and takes 22 ms and 16.7 MB for it. shabdakosh's roadmap has the other way, item 1: decode a
+  word's entry from the packed data into the conversion's own Allocator. Then an engine's dictionary holds only what the
+  program added, `shabda_g2p_new` has little left that can be refused, and can return 0 for it, which every call already
+  takes for an invalid argument.
 - **For a program that speaks the language through shabda.** None does yet:
   - **Stress outside English:** Spanish's orthographic rule (an accent wins; else a word ending in a
     vowel, n or s stresses the penult, others the last), German stem stress with unstressed

@@ -12,7 +12,7 @@
 #      that must limit a text.
 #   3. Bytes that are not UTF-8, at the edges of words, change no sound around them.
 #   4. SSML nested in order parses up to SHABDA_SSML_MAX_DEPTH and is refused past it.
-#   5. A refused allocation ends the process with status 1, and by no signal.
+#   5. A refused allocation gives shabda_err_out_of_memory(), no events, and no fault.
 #
 # And at the end every engine says a sentence as it did at the start: nothing that came
 # between damaged a table the library keeps.
@@ -653,46 +653,66 @@ fn _fz_speech(rounds): i64 {
 }
 
 # ---- an Allocator that refuses -----------------------------------------------
-#ifdef CYRIUS_TARGET_LINUX
-# A conversion of random bytes or digits with a random request refused, in a child with its
-# stderr closed: it ends with status 1, or 0 when it asked for fewer.
+# A conversion of random bytes, digits or markup with a random request refused, alone or with
+# all after it. It returns shabda_err_out_of_memory() and leaves *out_events alone, or it
+# asked for fewer. A process that ends here has failed (3.5.0; it had to end through 3.4.0).
 fn _fz_refusals(rounds): i64 {
-    var status = alloc(8);
     var slot = alloc(8);
-    var buf = alloc(65);
+    var buf = alloc(129);
+    var marked = shabda_convert_options_with_emphasis(0, 1);
+    var bits = "<speak><emphasis level='strong'><break time='1s'/><prosody rate='90%'></prosody>"
+        + "<phoneme ph='a'/>&amp;<!--x-->";
+    var nbits = strlen(bits);
     var r = 0;
     while (r < rounds) {
+        var kind = _fz_rand() % 4;
         var i = 0;
-        while (i < 64) {
-            store8(buf + i, 32 + _fz_rand() % 95);
-            if (_fz_rand() % 8 == 0) { store8(buf + i, 1 + _fz_rand() % 255); }
+        while (i < 128) {
+            var c = 32 + _fz_rand() % 95;
+            if (kind == 1 && _fz_rand() % 3 != 0) { c = 48 + _fz_rand() % 10; }
+            if (_fz_rand() % 8 == 0) { c = 1 + _fz_rand() % 255; }
+            store8(buf + i, c);
             i = i + 1;
         }
-        store8(buf + 64, 0);
+        if (kind == 3) {
+            # pieces of markup over the bytes, so that some of it can be read
+            i = 0;
+            while (i < 96) {
+                var from = _fz_rand() % nbits;
+                while (from > 0 && load8(bits + from) != 60) { from = from - 1; }
+                var j = 0;
+                while (j < 24 && load8(bits + from + j) != 0 && i < 96) {
+                    store8(buf + i, load8(bits + from + j));
+                    i = i + 1;
+                    j = j + 1;
+                }
+                i = i + _fz_rand() % 9;
+            }
+        }
+        store8(buf + _fz_rand() % 129, 0);
+        store8(buf + 128, 0);
         _shabda_fuzz_dirty_reset();
-        _FZ_REFUSED = (_fz_rand() % 400) + 1;
+        _FZ_REFUSED = (_fz_rand() % 500) + 1;
         _FZ_REFUSE_REST = _fz_rand() % 2;
         var g = _fz_engine(_fz_rand() % 6);
-        var pid = sys_fork();
-        if (pid == 0) {
-            sys_close(2);
-            var err = shabda_convert_a(_FZ_ARENA, g, buf, slot);
-            if (_FZ_REQUESTS >= _FZ_REFUSED) { sys_exit_group(7); }
-            sys_exit_group(0);
+        store64(slot, 0x1234567);
+        var err = 0;
+        if (kind == 3) { err = _shabda_convert_ssml_a(_FZ_ARENA, g, buf, slot); }
+        elif (kind == 2) { err = shabda_convert_with_a(_FZ_ARENA, g, buf, marked, slot); }
+        else { err = shabda_convert_a(_FZ_ARENA, g, buf, slot); }
+        if (_FZ_REQUESTS >= _FZ_REFUSED && err != shabda_err_out_of_memory()) {
+            _shabda_fuzz_fail("a refused allocation did not give shabda_err_out_of_memory()");
         }
-        store64(status, 0);
-        if (sys_waitpid(pid, status, 0) != pid) { _shabda_fuzz_fail("no child to wait for"); }
-        var st = load64(status) & 0xFFFF;
-        if (st != 0 && st != 0x0100) {
-            _shabda_fuzz_fail("a refused allocation did not end the process with status 1");
+        if (_FZ_REQUESTS < _FZ_REFUSED && err == shabda_err_out_of_memory()) {
+            _shabda_fuzz_fail("out of memory, and nothing was refused");
         }
+        if (err != 0 && load64(slot) != 0x1234567) { _shabda_fuzz_fail("an error, and events with it"); }
         r = r + 1;
     }
     _FZ_REFUSED = 0;
     _FZ_REFUSE_REST = 0;
     return 0;
 }
-#endif
 
 # What the engines make of one sentence, all six in one number.
 fn _fz_reference(): i64 {
@@ -715,10 +735,7 @@ fn main() {
     var before = _fz_reference();
     _fz_case_begin();                            # makes the two arenas
     _fz_case_end();
-    # First, for a child costs more the more memory its parent holds.
-    #ifdef CYRIUS_TARGET_LINUX
-    _fz_refusals(1000 / _FZ_FEWER);
-    #endif
+    _fz_refusals(30000 / _FZ_FEWER);
     _corpus();
     _fz_random(3000 / _FZ_FEWER, 64);
     _fz_random(60 / _FZ_SHORTER, 4000);

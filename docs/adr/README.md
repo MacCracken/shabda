@@ -23,3 +23,4 @@ Decisions about shabda — what we chose, the context, and the consequences we a
 |---|---|---|
 | [0001](0001-shabdakosh-declared-optional.md) | shabdakosh is declared `optional` to work around the dep-sidecar resolver | Deprecated in 3.3.0 |
 | [0002](0002-accuracy-over-rust-parity.md) | Accuracy over Rust parity: `rust-old/` is the capability list, not the oracle | Accepted |
+| [0003](0003-a-refusal-is-noted-not-passed-on.md) | A refused allocation is noted in a guard, not passed on | Accepted |

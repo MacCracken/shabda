@@ -58,12 +58,15 @@ fn _shabda_prosody_f64_clamp(x, lo, hi): i64 {
     return x;
 }
 
-# svara's PhonemeEvent from Allocator `a`, never 0: a refused one ends the process, as every
-# refused allocation does (error.cyr).
+# svara's PhonemeEvent from Allocator `a`, never 0: a guard that is refused one gives its own
+# (error.cyr), and any other Allocator ends the process.
 #must_use
 fn _shabda_event_a(a, phoneme, duration, stress): i64 {
     var e = svara_phoneme_event_new_a(a, phoneme, duration, stress);
-    if (e == 0) { _shabda_alloc_refused("shabda: event alloc failed\n", 27); }
+    if (e == 0) {
+        _shabda_alloc_refused(a, "shabda: event alloc failed\n", 27);
+        return a + SHABDA_GUARD_EVENT;
+    }
     return e;
 }
 

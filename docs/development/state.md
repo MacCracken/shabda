@@ -5,6 +5,11 @@
 
 ## Version
 
+**3.5.0** (2026-12-30): a conversion whose memory is refused returns `shabda_err_out_of_memory()`; it ended the process
+([ADR-0003](../adr/0003-a-refusal-is-noted-not-passed-on.md)). No event changes over 26,040 lines in six languages.
+`tests/refused.tcyr` is new. Not covered: `shabda_g2p_new` (shabdakosh's dictionary; 189 of 198 refusals tried there were
+a fault) and svara's rendering in `shabda_speak`.
+
 **3.4.0** (2026-12-30): shabdakosh 3.4.0, with 22,985 words (10,617). 1.2 % of running words have a wrong sound, from
 7.4 %. No source change in the library beyond the version. `programs/pronounce.cyr` keeps the pronunciation measurement
 ([docs/pronunciation.md](../pronunciation.md)). `shabda_g2p_new` takes 22 ms (8 ms), a program grows by 0.43 MB.
@@ -110,8 +115,9 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
 - **`shabda_convert_a` / `shabda_convert_with_a`** take an Allocator first and draw every allocation
   from it, the events included. `shabda_convert` / `shabda_convert_with` are wrappers over
   `default_alloc()`. CLAUDE.md states the rule new code on the convert path must keep.
-- **No `_a` form yet** for `shabda_convert_ssml`, `shabda_convert_streaming`, `shabda_speak` or
-  `shabda_speak_with`. They allocate on the default heap.
+- **No public `_a` form yet** for `shabda_convert_ssml`, `shabda_convert_streaming`, `shabda_speak` or
+  `shabda_speak_with`. They allocate on the default heap. The first two have one inside
+  (`_shabda_convert_ssml_a`, `_shabda_convert_streaming_a`, 3.5.0), which the tests use.
 - **Every allocation goes through the helpers in `src/error.cyr`** (3.3.0): `_shabda_alloc_a`,
   `_shabda_vec_new_a`, `_shabda_vec_cap_a`, `_shabda_vec_push_a`, `_shabda_str_builder_a`,
   `_shabda_str_cstr_a` and the rest. New code uses them, not `alloc_via` or `vec_new_a`: the stdlib's
@@ -130,9 +136,9 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
   open a scope over the freelist heap. Once a thread has started no scope can be opened: a program that
   then calls `alloc_reset` must have made its engines before the thread. An engine is not a kept
   table: one made inside a scope goes with it.
-- **A refused allocation of shabda's own ends the process** with status 1, in whichever thread
-  (3.3.0). svara's in `shabda_speak` and shabdakosh's in `shabda_g2p_new` give an error code or a
-  fault. Callers should pass a growable arena. The README's *Text from outside* says what a text costs.
+- **A refused allocation is an error of the conversion** (3.5.0, ADR-0003), and ends the process with status 1 in the
+  functions that have no error to return. svara's in `shabda_speak` and shabdakosh's in `shabda_g2p_new` give an error
+  code or a fault. The README's *Text from outside* says what a text costs.
 
 ## Port decisions (Rust → Cyrius)
 
@@ -311,7 +317,7 @@ default-heap form.
 
 ## Distlib bundle
 
-`cyrius distlib` → `dist/shabda.cyr` (v3.4.0). There is no `dist/shabda.deps` sidecar since
+`cyrius distlib` → `dist/shabda.cyr` (v3.5.0). There is no `dist/shabda.deps` sidecar since
 3.1.1. Module order is the `[lib].modules` list in `cyrius.cyml`. Consumers pull the bundle
 rather than rebuilding from `src/`.
 

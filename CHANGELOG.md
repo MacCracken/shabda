@@ -1,5 +1,35 @@
 # Changelog
 
+## [3.5.0] — 2026-12-30
+
+**A conversion that runs out of memory returns an error.** Through 3.4.0 it ended the process, and with it the game or the
+server that asked for one line of speech. Asked for by kiran.
+
+- **No event changes.** 26,040 lines in six languages, each plain, with emphasis and a rate, as SSML and streamed, give what 3.4.0
+  gave, from as much memory.
+- One function is added, `shabda_err_out_of_memory()`. No signature changes.
+- **1,753 assertions / 14 suites** (1,712 / 13).
+
+### Changed
+
+- **`shabda_convert_a` and `shabda_convert_with_a` return `shabda_err_out_of_memory()` when their Allocator refuses an
+  allocation,** whichever one it is. `*out_events` stays as it was, and the engine converts the next text. So does every
+  other conversion, from the default heap: `shabda_convert`, `shabda_convert_with`, `shabda_convert_ssml`,
+  `shabda_convert_streaming`, which calls back for no word that is not whole, and the conversion in `shabda_speak`.
+  - **For a program that checks its errors** there is nothing to do. One that took an error for a text it cannot say
+    may want to tell the two apart.
+  - A text of more than 256 MB is this error too, where it ended the process.
+  - Functions with no error to return, such as `shabda_normalize`, still end the process.
+  - **Not covered:** `shabda_g2p_new`, where shabdakosh loads its dictionary, and the rendering in `shabda_speak`, which is
+    svara's. Both can crash when the memory runs out, as before. Make the engines when the program starts.
+- A conversion takes 0.4 % more instructions, and `shabda_convert_a` 32 bytes less memory.
+
+### Documentation
+
+- [ADR-0003](docs/adr/0003-a-refusal-is-noted-not-passed-on.md) says how a refusal travels, and why it is not passed on by
+  330 calls.
+- [The guide on errors](docs/guides/error-handling.md) is about this library. It was the Rust crate's.
+
 ## [3.4.0] — 2026-12-30
 
 **Six times fewer words said wrong.** shabdakosh 3.4.0 has 22,985 words, 10,617 before. "heard" was "heerd", "eyes" was
@@ -9,8 +39,8 @@ now have a wrong sound, from 7.4 %.
 - Requires **shabdakosh 3.4.0**. A manifest that names it beside shabda must move it too, or it keeps the old words.
 - No function is added or removed, and no signature changes. The English of 12,368 words changes: they come from the
   dictionary, with its stress, and no longer from the letter rules. No other word does.
-- **A program grows by about 0.43 MB,** and `shabda_g2p_new` for English takes 22 ms where it took 8 ms, once for each
-  engine. A conversion takes the same: 62,300 instructions for "hello world" with either.
+- **A program grows by about 0.43 MB,** and `shabda_g2p_new` for English takes 22 ms where it took 8 ms, and 16.7 MB of
+  memory where it took 7.0 MB (added to this entry with 3.5.0), once for each engine. A conversion takes the same: 62,300 instructions for "hello world" with either.
 - **1,712 assertions / 13 suites** (1,704).
 
 ### Added

@@ -350,6 +350,7 @@ fn _shabda_en_is_at1(c): i64 {
 fn _shabda_en_runs_a(a, chars): i64 {
     var n = vec_len(chars);
     var runs = _shabda_alloc_a(a, n * 16);
+    if (runs == 0) { return 0; }
     var i = 0;
     while (i < n) {
         var vowel = _shabda_en_is_vowel(_shabda_en_ch(chars, i));
@@ -500,6 +501,7 @@ fn _shabda_english_rules_a(a, word): i64 {
     var chars = _shabda_word_chars_a(a, word);
     var runs = _shabda_en_runs_a(a, chars);
     var out = _shabda_vec_new_a(a);
+    if (_shabda_refused(a) == 1) { return out; }
     var tab = _shabda_en_rules_table();
     var n = vec_len(chars);
     var i = 0;
@@ -1928,6 +1930,7 @@ fn _shabda_german_rules_a(a, word): i64 {
     var nl = _shabda_vec_new_a(a);
     _shabda_de_scan_a(a, chars, nuc, nl);
     var ctx = _shabda_alloc_a(a, 32);
+    if (_shabda_refused(a) == 1) { return a + SHABDA_GUARD_VEC; }   # nuc and nl can differ in length
     store64(ctx, chars);
     store64(ctx + 8, nuc);
     store64(ctx + 16, nl);
@@ -2235,6 +2238,7 @@ fn _shabda_hindi_consonant_at(ph, j): i64 {
 fn _shabda_hindi_schwa_a(a, ph): i64 {
     var n = vec_len(ph);
     var keep = _shabda_alloc_a(a, n * 8);
+    if (keep == 0) { return ph; }
     var k = 0;
     while (k < n) { store64(keep + k * 8, 1); k = k + 1; }
 
@@ -2584,6 +2588,7 @@ fn _shabda_arabic_clusters_a(a, chars): i64 {
         if (cp == 0x0670) { mark = 1; }
         if (mark == 1 && m == 0) {
             _shabda_vec_push_a(a, cls, 0);   # marks before any letter
+            if (_shabda_refused(a) == 1) { return cls; }
             m = 1;
         }
         if (cp == 0x0640 || (cp >= 0x06D6 && cp <= 0x06ED) || (cp >= 0x0656 && cp <= 0x065F)) {

@@ -138,13 +138,18 @@ fn _shabda_convert_options_default_a(a): i64 {
 # Shallow copy of an options block — the value semantics the builders below need.
 #must_use
 fn _shabda_options_clone(o): i64 {
-    if (o == 0) { return shabda_convert_options_new(); }
     var c = _shabda_alloc(SHABDA_OPT_SIZE);
-    store64(c + SHABDA_OPT_EMPHASIS, load64(o + SHABDA_OPT_EMPHASIS));
-    store64(c + SHABDA_OPT_HAS_RATE, load64(o + SHABDA_OPT_HAS_RATE));
-    store64(c + SHABDA_OPT_RATE_WPM, load64(o + SHABDA_OPT_RATE_WPM));
-    store64(c + SHABDA_OPT_TIMING, load64(o + SHABDA_OPT_TIMING));
+    _shabda_options_into(c, o);
     return c;
+}
+
+# Write options block `o`, or the defaults when it is 0, to the SHABDA_OPT_SIZE bytes at `c`.
+fn _shabda_options_into(c, o): i64 {
+    store64(c + SHABDA_OPT_EMPHASIS, shabda_convert_options_emphasis(o));
+    store64(c + SHABDA_OPT_HAS_RATE, shabda_convert_options_has_rate(o));
+    store64(c + SHABDA_OPT_RATE_WPM, shabda_convert_options_rate_wpm(o));
+    store64(c + SHABDA_OPT_TIMING, shabda_convert_options_timing(o));
+    return 0;
 }
 
 # The three builders take `mut self` and return `Self` BY VALUE in Rust, so the
@@ -664,14 +669,13 @@ fn shabda_convert(e, text, out_events): i64 {
 # the way. Nothing is written to the default heap or to the engine, so a caller that
 # passes an arena and resets it after reading the events gets all of it back.
 #
-# A conversion has no error for a refused allocation: whichever one is refused, the process
-# ends with status 1, as at vec_push. So pass an Allocator that grows, such as
-# arena_allocator_growable(), and limit the length of a text that comes from outside (the
-# README says what a byte of text can cost).
+# When `a` refuses an allocation, whichever one it is, the conversion returns
+# shabda_err_out_of_memory() and *out_events stays as it was (3.5.0; through 3.4.0 the process
+# ended). What it had taken from `a` until then stays taken: reset the arena. After the first
+# refusal it asks `a` for nothing more. The README says what a byte of text can cost.
 #must_use
 fn shabda_convert_a(a, e, text, out_events): i64 {
-    if (a == 0) { return shabda_err_invalid_input(); }
-    return shabda_convert_with_a(a, e, text, _shabda_convert_options_default_a(a), out_events);
+    return shabda_convert_with_a(a, e, text, 0, out_events);
 }
 
 # ================================================================
@@ -688,8 +692,16 @@ fn shabda_convert_with(e, text, options, out_events): i64 {
 # shabda_convert_a. `options` is only read; it may live anywhere.
 #must_use
 fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
+    if (a == 0) { return shabda_err_invalid_input(); }
+    var guard[160];                                        # SHABDA_GUARD_SIZE
+    return _shabda_convert_guarded(_shabda_guard(&guard, a), e, text, options, out_events);
+}
+
+# shabda_convert_with_a on a guard (error.cyr), which the caller has made and can ask.
+#must_use
+fn _shabda_convert_guarded(a, e, text, options, out_events): i64 {
     # 1. empty text -> InvalidInput error.
-    if (a == 0 || e == 0 || out_events == 0) { return shabda_err_invalid_input(); }
+    if (e == 0 || out_events == 0) { return shabda_err_invalid_input(); }
     if (_shabda_engine_is_blank(text) == 1) { return shabda_err_invalid_input(); }
 
     var language = load64(e + SHABDA_ENGINE_LANG);
@@ -711,9 +723,11 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
     var emphasis_active = 0;
     var stress_slot[8];
 
-    # 5. per-word loop.
+    # 5. per-word loop. It ends at the first refusal: a word is read against the ones before
+    # it, and with nothing to keep them in that would look through all of them for each word.
     var i = 0;
     while (i < nwords) {
+        if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
         var word = vec_get(words, i);
 
         # a/b. emphasis markers.
@@ -803,6 +817,9 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
         i = i + 1;
     }
 
+    # whatever was refused, up to here and before the loop
+    if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
+
     # 6. rate scaling.
     if (shabda_convert_options_has_rate(options) == 1) {
         shabda_apply_rate(events, shabda_convert_options_rate_wpm(options));
@@ -823,7 +840,7 @@ fn shabda_convert_with_a(a, e, text, options, out_events): i64 {
 # ================================================================
 #must_use
 fn shabda_speak(e, text, voice, sample_rate, out_samples): i64 {
-    return shabda_speak_with(e, text, voice, sample_rate, shabda_convert_options_default(), out_samples);
+    return shabda_speak_with(e, text, voice, sample_rate, 0, out_samples);
 }
 
 # speak_with: convert, push each event to a sequence, render to samples. Render
@@ -900,7 +917,7 @@ fn _shabda_engine_event_samples(events, i, sample_rate): i64 {
 # convert_ssml(e, ssml, out_events) -> packed err (0 ok); writes events on ok.
 #
 # Every allocation is from the default heap, or the open allocation scope; as at
-# shabda_convert_a, a refused one ends the process. A <break> and the lengthening of a
+# shabda_convert_a, a refused one is shabda_err_out_of_memory(). A <break> and the lengthening of a
 # <prosody> are as long as the document says: a program that takes SSML from outside limits
 # the total before it renders the events (shabda_speak has its own limit).
 # ================================================================
@@ -910,11 +927,21 @@ fn shabda_convert_ssml(e, ssml, out_events): i64 {
     if (e == 0 || out_events == 0) { return shabda_err_invalid_input(); }
     if (_shabda_engine_is_blank(ssml) == 1) { return shabda_err_invalid_input(); }
 
-    var nodes = shabda_ssml_parse(ssml);
+    return _shabda_convert_ssml_a(default_alloc(), e, ssml, out_events);
+}
+
+# The rest of shabda_convert_ssml, with every allocation drawn from Allocator `a`.
+#must_use
+fn _shabda_convert_ssml_a(a, e, ssml, out_events): i64 {
+    var guard[160];                                          # SHABDA_GUARD_SIZE
+    var g = _shabda_guard(&guard, a);
+    var nodes = _shabda_ssml_parse_a(g, ssml);
+    if (_shabda_refused(g) == 1) { return shabda_err_out_of_memory(); }
     if (nodes == 0) { return shabda_err_invalid_input(); }   # Rust parse Err
 
-    var events = _shabda_vec_new();
-    var rc = _shabda_engine_render_ssml_nodes(e, nodes, shabda_convert_options_default(), events, SHABDA_EMPH_NONE, 0);
+    var events = _shabda_vec_new_a(g);
+    var rc = _shabda_engine_render_ssml_nodes(g, e, nodes, 0, events, SHABDA_EMPH_NONE, 0);
+    if (_shabda_refused(g) == 1) { return shabda_err_out_of_memory(); }
     if (shabda_is_err(rc) == 1) { return rc; }
     store64(out_events, events);
     return 0;
@@ -935,19 +962,20 @@ var SHABDA_IN_REDUCED = 1;
 var SHABDA_IN_STRONG  = 2;
 
 #must_use
-fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events, outer, inside): i64 {
+fn _shabda_engine_render_ssml_nodes(a, e, nodes, base_options, events, outer, inside): i64 {
     var n = vec_len(nodes);
     var i = 0;
     while (i < n) {
+        if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
         var node = vec_get(nodes, i);
         var tag = shabda_ssml_node_tag(node);
 
         if (tag == SHABDA_SSML_TEXT) {
-            var text = _shabda_str_cstr_a(default_alloc(), shabda_ssml_node_text(node));
+            var text = _shabda_str_cstr_a(a, shabda_ssml_node_text(node));
             # non-empty (trimmed) text only.
             if (_shabda_engine_is_blank(text) == 0) {
                 var teslot[8];
-                var terr = shabda_convert_with(e, text, base_options, &teslot);
+                var terr = _shabda_convert_guarded(a, e, text, base_options, &teslot);
                 if (shabda_is_err(terr) == 1) { return terr; }
                 var text_events = load64(&teslot);
                 var ten = vec_len(text_events);
@@ -955,7 +983,7 @@ fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events, outer, insid
                 while (ti < ten) {
                     var tev = vec_get(text_events, ti);
                     _shabda_engine_emphasize(tev, outer, inside);
-                    _shabda_vec_push(events, tev);
+                    _shabda_vec_push_a(a, events, tev);
                     ti = ti + 1;
                 }
             }
@@ -965,7 +993,7 @@ fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events, outer, insid
             var duration_ms = shabda_ssml_node_duration(node);
             if (duration_ms > 0) {
                 var duration_secs = f64_div(f64_from(duration_ms), f64_from(1000));
-                _shabda_vec_push(events, _shabda_engine_silence(duration_secs));
+                _shabda_vec_push_a(a, events, _shabda_engine_silence_a(a, duration_secs));
             }
         } elif (tag == SHABDA_SSML_EMPHASIS) {
             # base + emphasis detection (on, or off for level="none"); recurse, the content
@@ -974,29 +1002,34 @@ fn _shabda_engine_render_ssml_nodes(e, nodes, base_options, events, outer, insid
             # Through 3.1.2 moderate did nothing to a lowercase word, and none was read
             # as moderate.
             var level = shabda_ssml_node_level(node);
-            var eopts = shabda_convert_options_with_emphasis(base_options, level != SHABDA_EMPH_NONE);
+            var eopts[32];                                   # SHABDA_OPT_SIZE
+            _shabda_options_into(&eopts, base_options);
+            store64(&eopts + SHABDA_OPT_EMPHASIS, level != SHABDA_EMPH_NONE);
             var eouter = outer;
             if (outer == SHABDA_EMPH_NONE) { eouter = level; }
             var einside = inside;
             if (level == SHABDA_EMPH_REDUCED) { einside = einside | SHABDA_IN_REDUCED; }
             if (level == SHABDA_EMPH_STRONG) { einside = einside | SHABDA_IN_STRONG; }
             var kids = shabda_ssml_node_children(node);
-            var erc = _shabda_engine_render_ssml_nodes(e, kids, eopts, events, eouter, einside);
+            var erc = _shabda_engine_render_ssml_nodes(a, e, kids, &eopts, events, eouter, einside);
             if (shabda_is_err(erc) == 1) { return erc; }
         } elif (tag == SHABDA_SSML_PROSODY) {
             # rate? base+speaking_rate : base.
-            var popts = base_options;
+            var popts[32];                                   # SHABDA_OPT_SIZE
+            _shabda_options_into(&popts, base_options);
             var rate = shabda_ssml_node_rate(node);
             if (rate == SHABDA_RATE_PERCENT) {
                 # A multiplier of the default rate (SSML 1.1 §3.2.4).
                 var pbase = shabda_speaking_rate_wpm(SHABDA_RATE_MEDIUM);
                 var pwpm = f64_div(f64_mul(pbase, shabda_ssml_node_rate_percent(node)), f64_from(100));
-                popts = shabda_convert_options_with_speaking_rate(base_options, pwpm);
+                store64(&popts + SHABDA_OPT_HAS_RATE, 1);
+                store64(&popts + SHABDA_OPT_RATE_WPM, pwpm);
             } elif (rate != SHABDA_RATE_NONE) {
-                popts = shabda_convert_options_with_speaking_rate(base_options, shabda_speaking_rate_wpm(rate));
+                store64(&popts + SHABDA_OPT_HAS_RATE, 1);
+                store64(&popts + SHABDA_OPT_RATE_WPM, shabda_speaking_rate_wpm(rate));
             }
             var pkids = shabda_ssml_node_children(node);
-            var prc = _shabda_engine_render_ssml_nodes(e, pkids, popts, events, outer, inside);
+            var prc = _shabda_engine_render_ssml_nodes(a, e, pkids, &popts, events, outer, inside);
             if (shabda_is_err(prc) == 1) { return prc; }
         }
         i = i + 1;
@@ -1031,11 +1064,21 @@ fn shabda_convert_streaming(e, text, callback_fp): i64 {
     if (e == 0 || callback_fp == 0) { return shabda_err_invalid_input(); }
     if (_shabda_engine_is_blank(text) == 1) { return shabda_err_invalid_input(); }
 
+    return _shabda_convert_streaming_a(default_alloc(), e, text, callback_fp);
+}
+
+# The rest of shabda_convert_streaming, with every allocation drawn from Allocator `a`. The
+# callback gets no word that a refusal has touched.
+#must_use
+fn _shabda_convert_streaming_a(allocator, e, text, callback_fp): i64 {
+    var guard[160];                                          # SHABDA_GUARD_SIZE
+    var a = _shabda_guard(&guard, allocator);
     var language = load64(e + SHABDA_ENGINE_LANG);
     var dict = load64(e + SHABDA_ENGINE_DICT);
 
-    var normalized = shabda_normalize(text);
-    var words = _shabda_engine_split_ws(normalized);
+    var normalized = _shabda_normalize_a(a, text);
+    var words = _shabda_engine_split_ws_a(a, normalized);
+    if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
     var nwords = vec_len(words);
 
     var i = 0;
@@ -1043,22 +1086,25 @@ fn shabda_convert_streaming(e, text, callback_fp): i64 {
         var word = vec_get(words, i);
 
         if (streq(word, SHABDA_COMMA_PAUSE) == 1) {
-            var cev = _shabda_vec_new();
-            _shabda_vec_push(cev, _shabda_engine_silence(SHABDA_ENGINE_COMMA_DUR));
+            var cev = _shabda_vec_new_a(a);
+            _shabda_vec_push_a(a, cev, _shabda_engine_silence_a(a, SHABDA_ENGINE_COMMA_DUR));
+            if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
             var cr = callptr(callback_fp, word, cev);
             i = i + 1;
             continue;
         }
         if (streq(word, SHABDA_PERIOD_PAUSE) == 1) {
-            var pev = _shabda_vec_new();
-            _shabda_vec_push(pev, _shabda_engine_silence(SHABDA_ENGINE_PERIOD_DUR));
+            var pev = _shabda_vec_new_a(a);
+            _shabda_vec_push_a(a, pev, _shabda_engine_silence_a(a, SHABDA_ENGINE_PERIOD_DUR));
+            if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
             var pr = callptr(callback_fp, word, pev);
             i = i + 1;
             continue;
         }
 
         var spelled = 0;
-        if (language == SHABDA_LANG_ENGLISH) { spelled = _shabda_engine_spelled_a(default_alloc(), dict, word); }
+        if (language == SHABDA_LANG_ENGLISH) { spelled = _shabda_engine_spelled_a(a, dict, word); }
+        if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
         if (spelled != 0) {
             var sr = callptr(callback_fp, word, spelled);
             i = i + 1;
@@ -1071,11 +1117,12 @@ fn shabda_convert_streaming(e, text, callback_fp): i64 {
         var sentry = shbdk_dict_lookup_entry(dict, word);
         if (sentry != 0) {
             var spron = shbdk_dict_entry_primary(sentry);
-            phonemes = _shabda_engine_copy_vec(shbdk_pronunciation_phonemes(spron));
+            phonemes = _shabda_engine_copy_vec_a(a, shbdk_pronunciation_phonemes(spron));
             dict_stress = shbdk_pronunciation_stress(spron);
         } else {
-            phonemes = _shabda_engine_rules(language, word);
+            phonemes = _shabda_engine_rules_a(a, language, word);
         }
+        if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
 
         if (vec_len(phonemes) == 0) {
             i = i + 1;
@@ -1085,18 +1132,19 @@ fn shabda_convert_streaming(e, text, callback_fp): i64 {
         var is_content = shabda_is_content_word(word);
         var word_events = 0;
         if (dict_stress != 0) {
-            word_events = shabda_assign_stress_dictionary(phonemes, dict_stress, is_content);
+            word_events = _shabda_assign_stress_dictionary_a(a, phonemes, dict_stress, is_content);
         } else {
-            var syllables = shabda_syllabify_for(phonemes, language);
+            var syllables = _shabda_syllabify_for_a(a, phonemes, language);
             if (vec_len(syllables) == 0) {
-                word_events = shabda_assign_stress(phonemes, is_content);
+                word_events = _shabda_assign_stress_a(a, phonemes, is_content);
             } elif (language == SHABDA_LANG_ENGLISH) {
-                word_events = shabda_assign_stress_english(word, syllables, is_content);
+                word_events = _shabda_assign_stress_english_a(a, word, syllables, is_content);
             } else {
-                word_events = shabda_assign_stress_syllabic(syllables, is_content);
+                word_events = _shabda_assign_stress_syllabic_a(a, syllables, is_content);
             }
         }
 
+        if (_shabda_refused(a) == 1) { return shabda_err_out_of_memory(); }
         var wr = callptr(callback_fp, word, word_events);
         i = i + 1;
     }
