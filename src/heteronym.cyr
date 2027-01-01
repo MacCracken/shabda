@@ -236,15 +236,21 @@ fn _shabda_het_build_a(a): i64 {
     return rules;
 }
 
+# The bytes of the rule table: 5,312, in a block of its own (see "Tables kept for the process"
+# in error.cyr).
+var SHABDA_HET_BYTES = 5632;
+
 # Cached lazy-init accessor for the rule table (vec of HeteronymRule*), kept for the
-# process on the freelist heap (see error.cyr). The pointer is stored with release and read
+# process, or 0 when its block is refused. The pointer is stored with release and read
 # with acquire, so a thread that finds it finds the whole table behind it on aarch64 too;
 # two threads that both find none each build one, and either serves.
 #must_use
 fn _shabda_het_rules(): i64 {
     var t = atomic_load_acquire(&_SHABDA_HET_TABLE);
     if (t == 0) {
-        t = _shabda_het_build_a(fl_allocator());
+        var a[64];                                           # SHABDA_BLOCK_SIZE
+        if (_shabda_block_new(&a, SHABDA_HET_BYTES) == 0) { return 0; }
+        t = _shabda_het_build_a(&a);
         atomic_store_release(&_SHABDA_HET_TABLE, t);
     }
     return t;
@@ -252,13 +258,16 @@ fn _shabda_het_rules(): i64 {
 
 # ================================================================
 # lookup(word) -> rule* | 0  (Rust Option::None → 0).
+#
+# 0 also when the table is not built yet and there is no memory for it (3.6.1; it ended the
+# process). With an engine it is built: shabda_g2p_new gives none without it.
 # ================================================================
 #must_use
 fn shabda_heteronym_lookup(word): i64 {
     if (word == 0) { return 0; }
     var rules = _shabda_het_rules();
     var i = 0;
-    var n = vec_len(rules);
+    var n = _shabda_vec_len(rules);
     while (i < n) {
         var r = vec_get(rules, i);
         if (streq(load64(r + SHABDA_HET_WORD), word) == 1) {

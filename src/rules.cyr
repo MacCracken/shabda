@@ -136,7 +136,7 @@ fn _shabda_cp_at(chars, idx): i64 {
 # is /ʌ/, IY is /iː/), so the rules and the dictionary never disagree on a symbol;
 # tests/engine.tcyr checks every symbol against shbdk_arpabet_to_phoneme_with_stress.
 #
-# The table is built once per process on the freelist heap (see "Tables kept for the
+# The table is built once per process in a block of its own (see "Tables kept for the
 # process" in error.cyr), like the heteronym rules, and shabda_g2p_new builds it, so a
 # conversion through an Allocator never builds it.
 # ================================================================
@@ -234,28 +234,35 @@ fn _shabda_en_bucket(c): i64 {
     return 0 - 1;
 }
 
-# Append one rule to the bucket of its first MATCH letter. The table's memory is kept for
-# the process, so it comes from the freelist heap whatever the caller's allocator is.
-fn _shabda_en_r(tab, left, spell, right, spec): i64 {
-    var a = fl_allocator();
+# Append one rule to the bucket of its first MATCH letter. `t` is where the rules go: two
+# words, the Allocator of the table's block and the table.
+fn _shabda_en_r(t, left, spell, right, spec): i64 {
+    var a = load64(t);
     var r = _shabda_alloc_a(a, SHABDA_EN_SIZE);
     store64(r + SHABDA_EN_LEFT, left);
     store64(r + SHABDA_EN_MATCH, spell);
     store64(r + SHABDA_EN_RIGHT, right);
     store64(r + SHABDA_EN_PH, _shabda_en_phonemes_a(a, spec));
     store64(r + SHABDA_EN_MLEN, strlen(spell));
-    _shabda_vec_push_a(a, vec_get(tab, _shabda_en_bucket(load8(spell))), r);
+    _shabda_vec_push_a(a, vec_get(load64(t + 8), _shabda_en_bucket(load8(spell))), r);
     return 0;
 }
 
+# The bytes of the rule table: 78,304, in a block of its own.
+var SHABDA_EN_BYTES = 81920;
+
 # The rule table: 27 vecs of rules, one per bucket, then the stress lists at the indices
-# below. Built on first use and kept for the process. The pointer is stored with release and
-# read with acquire, so a thread that finds it finds the whole table behind it on aarch64
-# too; two threads that both find none each build one, and either serves.
+# below. Built on first use and kept for the process, or 0 when its block is refused. The
+# pointer is stored with release and read with acquire, so a thread that finds it finds the
+# whole table behind it on aarch64 too; two threads that both find none each build one, and
+# either serves.
+#must_use
 fn _shabda_en_rules_table(): i64 {
     var t = atomic_load_acquire(&_SHABDA_EN_RULES);
     if (t == 0) {
-        t = _shabda_en_rules_build();
+        var a[64];                                           # SHABDA_BLOCK_SIZE
+        if (_shabda_block_new(&a, SHABDA_EN_BYTES) == 0) { return 0; }
+        t = _shabda_en_rules_build_a(&a);
         atomic_store_release(&_SHABDA_EN_RULES, t);
     }
     return t;
@@ -266,15 +273,19 @@ var _SHABDA_EN_SUF_ANTE = 28;
 var _SHABDA_EN_SUF_PEN = 29;
 var _SHABDA_EN_PREFIXES = 30;
 
-fn _shabda_en_rules_build(): i64 {
-    var a = fl_allocator();
+# The rule table, every block from Allocator `a`.
+#must_use
+fn _shabda_en_rules_build_a(a): i64 {
     var tab = _shabda_vec_new_a(a);
     var k = 0;
     while (k < 27) { _shabda_vec_push_a(a, tab, _shabda_vec_new_a(a)); k = k + 1; }
-    _shabda_en_rules_a_e(tab);
-    _shabda_en_rules_f_n(tab);
-    _shabda_en_rules_o_s(tab);
-    _shabda_en_rules_t_z(tab);
+    var t[16];
+    store64(&t, a);
+    store64(&t + 8, tab);
+    _shabda_en_rules_a_e(&t);
+    _shabda_en_rules_f_n(&t);
+    _shabda_en_rules_o_s(&t);
+    _shabda_en_rules_t_z(&t);
     # _SHABDA_EN_SUF_LAST .. _SHABDA_EN_PREFIXES, in that order
     _shabda_vec_push_a(a, tab, _shabda_words_a(a, "ee eer ese ique oon ette esque aire ade"));
     _shabda_vec_push_a(a, tab, _shabda_words_a(a, "ity ify ible ical graphy logy ometer inal itive ative"));
@@ -495,7 +506,8 @@ fn shabda_english_rules(word): i64 {
 }
 
 # shabda_english_rules, with every allocation drawn from Allocator `a`. The rule table
-# itself is kept for the process, not in `a` (shabda_g2p_new builds it first).
+# itself is kept for the process, not in `a` (shabda_g2p_new builds it first). When there is
+# no memory for it, that is as if `a` had refused.
 #must_use
 fn _shabda_english_rules_a(a, word): i64 {
     var chars = _shabda_word_chars_a(a, word);
@@ -503,6 +515,7 @@ fn _shabda_english_rules_a(a, word): i64 {
     var out = _shabda_vec_new_a(a);
     if (_shabda_refused(a) == 1) { return out; }
     var tab = _shabda_en_rules_table();
+    if (tab == 0) { _shabda_alloc_refused(a, "shabda: alloc failed\n", 21); return out; }
     var n = vec_len(chars);
     var i = 0;
     while (i < n) {

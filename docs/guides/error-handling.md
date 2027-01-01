@@ -47,12 +47,16 @@ if (err == shabda_err_out_of_memory()) { return say_nothing(line); }
 `shabda_speak` do the same with the default heap. `shabda_convert_streaming` has then called back for the words before it,
 each of them whole.
 
+`shabda_g2p_new` returns 0, whichever memory it is refused (3.6.1), and `shabda_g2p_dictionary` too. Ask again when there is
+memory: what was finished is kept, and a try in vain takes nothing else. Every conversion takes an engine of 0 for an
+invalid argument.
+
 **Three places are different:**
 
 - A function that has no error to return ends the process, with a line on stderr and status 1: `shabda_normalize`,
-  `shabda_syllabify`, `shabda_ssml_parse`, the validators, and the constructors and builders.
-- `shabda_g2p_new` returns 0 when it is refused its 16 bytes. The first engine also makes the tables that all of them
-  share, on a heap of their own. When the system refuses that, the process ends. Make the engines when the program
-  starts.
+  `shabda_syllabify`, `shabda_ssml_parse`, the letter rules, the validators, and the constructors and builders.
+- After a thread has started, the first engine of a language has varna build tables on the default heap, and
+  `shabda_g2p_dictionary` has shabdakosh load there. Neither can pass a refusal on: the first crashes, the second ends the
+  process. Make the engines before the threads.
 - `shabda_speak` can crash as well, in svara, which renders the sound. A program that must not end converts with
   `shabda_convert_a` and renders by itself.

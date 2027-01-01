@@ -99,8 +99,8 @@ its measurement. Still open, each with what it waits for:
     varna's German has them.
   - **varna: tables on the caller's heap.** varna builds each table at first use and keeps it, on
     whatever heap `alloc` serves at that moment, and stores the pointer with a plain store. shabda
-    builds the ones it asks for on the freelist heap (`_shabda_kept0` in `src/error.cyr`). That does
-    not help when other code had varna build a table inside an allocation scope, or when the first
+    builds the ones it asks for in static storage (`_shabda_kept0` in `src/error.cyr`), because varna
+    does not look whether `alloc` gave it anything. That does not help when other code had varna build a table inside an allocation scope, or when the first
     use comes after a thread has started and `alloc_reset()` follows: the validators and
     `shabda_detect_language` then read freed memory. No conversion does (the
     [audit](../audit/2026-12-25-audit.md), finding 9). When varna keeps its own tables safe, its

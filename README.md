@@ -1,6 +1,6 @@
 # shabda
 
-[![version](https://img.shields.io/badge/version-3.6.0-blue.svg)](VERSION)
+[![version](https://img.shields.io/badge/version-3.6.1-blue.svg)](VERSION)
 [![license](https://img.shields.io/badge/license-GPL--3.0--only-green.svg)](LICENSE)
 [![language](https://img.shields.io/badge/language-CYRIUS-orange.svg)](cyrius.cyml)
 
@@ -190,7 +190,7 @@ Direct dependencies (git+tag):
 
 ## Tests & Benchmarks
 
-- **1,797 assertions** across 15 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), refused (40, every allocation of 25 texts refused in turn), dictionary (44, an engine with and without the dictionary loaded), hostile (214, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
+- **1,849 assertions** across 16 `.tcyr` suites — error (25), normalize (122), syllable (96), heteronym (58), ssml (97), rules (293), prosody (91), validate (251), engine (402), crate-level shabda (37), allocator (9, including four threads converting at once), scope (18, the tables kept across a caller's allocation scopes), refused (40, every allocation of 25 texts refused in turn), dictionary (44, an engine with and without the dictionary loaded), first_use (52, the tables of the first engine refused in turn), hostile (214, the [audit](docs/audit/2026-12-25-audit.md)'s findings). All green, plus the fuzz harness (`cyrius fuzz`): every shape that produced a defect, and some 9,000 seeded cases of random bytes, markup, bad UTF-8, digit strings, nested SSML, refused allocations and speech, checking among other things that `shabda_convert_a` matches `shabda_convert`, keeps nothing on the default heap, and gives no more than 12 events for a byte.
 - **Benchmarks** (`tests/shabda.bcyr`, x86_64, cyrius 6.7.24, fastest of 24 on a busy machine): `g2p_hello_world` 10.0 µs, `g2p_sentence` 48.6 µs, `g2p_sentence_arena` (through `shabda_convert_a`) 44.7 µs, `speak_hello` 3.41 ms, `speak_sentence` 10.7 ms, `dict_english_construction` 14.6 ms (no engine does it since 3.6.0), `dict_lookup_hit` 148 ns, `dict_lookup_miss` 158 ns. Figures from different sessions on this machine can differ by a factor of 2 with its load; compare builds only within one session (see `docs/development/state.md`).
 
 ## Consumers

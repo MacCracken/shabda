@@ -1,5 +1,43 @@
 # Changelog
 
+## [3.6.1] — 2026-12-31
+
+**An engine that gets no memory is 0, and no longer the end of the program.** `shabda_g2p_new` returned 0 only when it was
+refused its own 16 bytes. The tables behind the first engine ended the process, or crashed it. Found by kiran's audit.
+
+- **No event changes.** 137,892 lines of four words in six languages, and texts in their own script, plain
+  and as SSML, give what 3.6.0 gave. No function is added or removed, and no signature changes.
+- **1,849 assertions / 16 suites** (1,797 / 15). `tests/first_use.tcyr` is new: each call is the first of its process, with the
+  freelist heap refusing from its n-th block on, for every n. With 3.6.0 each of the 2,067 refusals of a first English engine
+  ended the process or crashed it.
+
+### Fixed
+
+- **`shabda_g2p_new` returns 0 whichever memory it is refused.** It keeps the tables that were finished, takes nothing else
+  for a try in vain, and with memory again the next call gives a whole engine. Each table gets its memory in one block
+  before it is built, so none is ever half there.
+- **`shabda_g2p_dictionary` and `shabda_g2p_dictionary_mut` return 0 when there is no memory for the dictionary.** They
+  ended the process. The engine converts without it as before, and the next call asks again. **A program that changes the
+  dictionary checks for 0.** Loaded, it takes 8.8 MB, from 11.3.
+- **`shabda_heteronym_lookup` returns 0, as for a word that has no rule,** when it is the first call of all and there is no
+  memory for the rules. With an engine they are there.
+- **`shabda_inventory_for`, `shabda_g2p_phoneme_inventory`, `shabda_phonotactics_for`, `shabda_validate_phonotactics` and
+  `shabda_detect_language` no longer depend on memory for varna's tables.** They crashed without it, when they were the
+  first to need one. varna builds into 48 KB of static storage now, which adds no bytes to the file.
+
+**Not covered:**
+
+- The functions that have no error to return, `shabda_english_rules` among them, still end the process.
+- After a thread has started, or with all 16 allocation scopes open, the stdlib opens no scope, and varna's tables and
+  the dictionary lie on the default heap, as before. A refusal there is still a fault, or the end. Make the first engine of
+  each language before the threads.
+- svara's memory in `shabda_speak`, as before.
+
+### Documentation
+
+- `SECURITY.md` said that a refused allocation and a text of more than 256 MB end the process. Since 3.5.0 a
+  conversion returns an error for both.
+
 ## [3.6.0] — 2026-12-30
 
 **An English engine is there at once and takes next to no memory.** It no longer loads the dictionary. A conversion looks each

@@ -5,6 +5,10 @@
 
 ## Version
 
+**3.6.1** (2026-12-31): `shabda_g2p_new` and `shabda_g2p_dictionary` return 0 whichever memory they are refused; the tables
+of the first engine ended the process. Each table is built in one block that is there first (`_shabda_block_new`), varna's
+in static storage. No event changes over 137,892 lines. `tests/first_use.tcyr` is new.
+
 **3.6.0** (2026-12-30): an engine loads no dictionary. A conversion decodes the entry of each English word from shabdakosh
 3.5.0's packed data into its own Allocator (`_shabda_engine_entry_a`). `shabda_g2p_dictionary` loads it for a program that
 asks, and the engine uses it from then on. 20.0 → 5.7 MB in use, 33 → 1 ms to the first conversion, 5 % more
@@ -134,11 +138,13 @@ reference and accuracy is the oracle ([ADR-0002](../adr/0002-accuracy-over-rust-
   the engine and the first two, and writes only its Allocator and the event vec, so
   threads can share one engine, each with its own arena (`tests/allocator.tcyr`, four threads). The
   validators and `shabda_detect_language` read varna's.
-- **The kept tables are on the freelist heap** (3.3.0), so a first use inside a caller's allocation
-  scope does not lose them with the scope, nor `alloc_reset` (`tests/scope.tcyr`). shabda's own two take
-  their blocks from it by name. varna's are kept by varna, on the heap in force when they are built, so
-  every call that can build one goes through `_shabda_kept0` / `_shabda_kept1` in `src/error.cyr`, which
-  open a scope over the freelist heap. Once a thread has started no scope can be opened: a program that
+- **The kept tables have blocks of their own** (3.3.0), so a first use inside a caller's allocation
+  scope does not lose them with the scope, nor `alloc_reset` (`tests/scope.tcyr`). A block is there before its table is
+  built (3.6.1), so a refusal leaves none half built (`tests/first_use.tcyr`). shabda's own two and a loaded dictionary
+  have theirs from the freelist heap, and are 0 when it is refused. varna's are kept by varna, on the heap in force when
+  they are built, and varna writes to what it gets without a look. So every call that can build one goes through
+  `_shabda_kept0` / `_shabda_kept1` in `src/error.cyr`, which open a scope over 48 KB of static storage. When a suite says
+  that a table has outgrown its block, after a new varna or shabdakosh or more rules, raise its size. Once a thread has started no scope can be opened: a program that
   then calls `alloc_reset` must have made its engines before the thread. An engine is not a kept
   table: one made inside a scope goes with it.
 - **A refused allocation is an error of the conversion** (3.5.0, ADR-0003), and ends the process with status 1 in the
@@ -321,7 +327,7 @@ default-heap form.
 
 ## Distlib bundle
 
-`cyrius distlib` → `dist/shabda.cyr` (v3.6.0). There is no `dist/shabda.deps` sidecar since
+`cyrius distlib` → `dist/shabda.cyr` (v3.6.1). There is no `dist/shabda.deps` sidecar since
 3.1.1. Module order is the `[lib].modules` list in `cyrius.cyml`. Consumers pull the bundle
 rather than rebuilding from `src/`.
 

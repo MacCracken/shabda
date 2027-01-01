@@ -29,5 +29,5 @@ leave `*out_events` as it was. The other conversions do so from the default heap
 spent on it, and take the error for "says nothing". English prose takes about 0.2 KB a byte.
 
 **`shabda_g2p_new`** loads no dictionary since 3.6.0. It takes 16 bytes, and returns 0 when it is refused them. The first engine
-also makes the tables that all engines share, about 1.3 MB on a heap of their own. When the system refuses that, the process
-ends, so make the engine while the game starts.
+also makes the tables that all engines share. When the system refused memory for those, the process ended until 3.6.1, which
+returns 0 then too ([the issue](2026-12-31-an-engine-without-memory-ends-the-program.md)).

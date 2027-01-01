@@ -361,9 +361,9 @@ fn _shabda_engine_is_blank(text): i64 {
 # engine loaded all of it, 16.7 MB and 22 ms for the 22,985 words of shabdakosh 3.4.0. It is
 # still loaded for a program that asks for it: see shabda_g2p_dictionary.
 #
-# 0 when the memory for the engine is refused, which every call here takes for an invalid
-# argument. The tables below are on a heap of their own: when the system refuses it, the
-# process ends.
+# 0 when there is no memory for it, which every call here takes for an invalid argument. That
+# goes for the tables below too (3.6.1; they ended the process). Those that were finished are
+# kept, a try in vain takes nothing else, and with memory again the next one gives an engine.
 #
 # It also builds the tables a conversion reads that are built once per process and
 # then shared: the heteronym rules, varna's inventory and phonotactics for the
@@ -380,17 +380,23 @@ fn _shabda_engine_is_blank(text): i64 {
 # engine before it starts them.
 #must_use
 fn shabda_g2p_new(language): i64 {
+    if (_shabda_het_rules() == 0) { return 0; }
+    if (_shabda_en_rules_table() == 0) { return 0; }
+    var _inv = shabda_inventory_for(language);
+    var _pt = shabda_phonotactics_for(language);
+    var _sc = _shabda_engine_scripts();
+    # last: the default heap takes nothing back from a try in vain
     var e = alloc_via(default_alloc(), SHABDA_ENGINE_SIZE);
     if (e == 0) { return 0; }
     store64(e + SHABDA_ENGINE_LANG, language);
     store64(e + SHABDA_ENGINE_DICT, 0);                    # not loaded
-    var _rules = _shabda_het_rules();
-    var _inv = shabda_inventory_for(language);
-    var _pt = shabda_phonotactics_for(language);
-    var _sc = _shabda_engine_scripts();
-    var _en = _shabda_en_rules_table();
     return e;
 }
+
+# The bytes of a loaded dictionary, in a block of its own (see "Tables kept for the process" in
+# error.cyr): with shabdakosh 3.5.0 8,642,816 for the English one, and 872 for an empty one.
+var SHABDA_DICT_BYTES     = 8650752;
+var SHABDA_NO_WORDS_BYTES = 1024;
 
 # The engine's SHABDA_LANG_* tag. (Rust G2PEngine::language)
 #must_use
@@ -403,15 +409,21 @@ fn shabda_g2p_language(e): i64 { return load64(e + SHABDA_ENGINE_LANG); }
 # it, with what the program adds or changes. For English that takes 8.6 MB and some 10 ms. It
 # stays until the process ends, whatever allocation scope is open. To learn whether a word is
 # in the built-in dictionary, shbdk_static_has asks without loading.
+#
+# 0 when there is no memory for it (3.6.1; it ended the process). The engine converts as
+# before, and the next call asks again. After a thread has started, or with all 16 allocation
+# scopes open, shabdakosh loads it from the default heap, and can still end the process when
+# others take the memory in the meantime.
 #must_use
 fn shabda_g2p_dictionary(e): i64 {
     var d = atomic_load_acquire(e + SHABDA_ENGINE_DICT);
     if (d != 0) { return d; }
     if (load64(e + SHABDA_ENGINE_LANG) == SHABDA_LANG_ENGLISH) {
-        d = _shabda_kept0(&shbdk_dict_english);
+        d = _shabda_kept_new(&shbdk_dict_english, SHABDA_DICT_BYTES);
     } else {
-        d = _shabda_kept0(&shbdk_dict_new);
+        d = _shabda_kept_new(&shbdk_dict_new, SHABDA_NO_WORDS_BYTES);
     }
+    if (d == 0) { return 0; }
     # published whole, and once: of two threads that ask at once, both get the first one's
     if (atomic_cas(e + SHABDA_ENGINE_DICT, 0, d) == 1) { return d; }
     return atomic_load_acquire(e + SHABDA_ENGINE_DICT);

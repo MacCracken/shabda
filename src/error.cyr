@@ -492,31 +492,120 @@ fn _shabda_ascii_eq_lower(s, lower): i64 {
 # caller's allocation scope (alloc_push, cyrius 6.7.19), where alloc() draws from the
 # caller's Allocator, and alloc_reset() takes back the whole default heap. A table built in
 # either place went with it, and the next conversion read freed memory and could crash. So
-# they are built on the freelist heap, which neither touches.
+# each is built in a block of its own, which neither touches.
 #
-# shabda's own two, the heteronym rules and the English letter-to-sound rules, take every
-# block from fl_allocator() by name. A conversion reads no others.
+# The block is there before the builder starts (3.6.1). So memory that runs out leaves no table
+# half built: there is none, and the next call asks again. Through 3.6.0 the builders asked for
+# every entry, and the first one refused ended the process.
 #
-# varna builds the inventories, the phonotactics and the scripts, which the validators and
-# shabda_detect_language read, with alloc(), and has no form that takes an Allocator. So
-# these two run its builders with a scope over the freelist heap open. Three cases are out of
-# their reach, and a table built in one of them lies where alloc() put it: some other code
-# had varna build it before, all 16 scopes the stdlib allows are open, or the process has
-# started a thread, after which alloc_push refuses and the default heap serves. A program
-# that calls alloc_reset() after starting a thread must therefore make its engines before
-# the thread: shabda_g2p_new builds the tables of its language, and the scripts.
+#   - shabda's own two, the heteronym rules and the English letter-to-sound rules, and the
+#     dictionary of shabda_g2p_dictionary, have a block from the freelist heap. When it is
+#     refused the table is 0, and shabda_g2p_new and shabda_g2p_dictionary give 0. A conversion
+#     reads no others.
+#   - varna builds the inventories, the phonotactics and the scripts, which the validators and
+#     shabda_detect_language read, with alloc(). It has no form that takes an Allocator, and
+#     writes to what alloc() gives without a look, so its memory may not be refused. Its block is
+#     static storage, which cannot be. _shabda_kept0 and _shabda_kept1 run its builders with an
+#     allocation scope over that block open.
+#
+# Three cases are out of their reach, and a table of varna's built in one of them lies where
+# alloc() put it, and a refusal there is a fault: some other code had varna build it before, all
+# 16 scopes the stdlib allows are open, or the process has started a thread, after which
+# alloc_push refuses and the default heap serves. A program that calls alloc_reset() after
+# starting a thread must therefore make its engines before the thread: shabda_g2p_new builds
+# the tables of its language, and the scripts.
+#
+# A block is as large as its table. tests/first_use.tcyr has each of them built with nothing
+# else to be had, and says so when one has outgrown its block: make that larger. Until then
+# what does not fit comes from the freelist heap, entry by entry.
 # ================================================================
-# f(), with what it allocates kept for the process.
+# An Allocator over one block: the five words of an Allocator, then where the block is, its
+# bytes, and how many of them are given out. What is freed is not used again.
+var SHABDA_BLOCK_AT    = 40;
+var SHABDA_BLOCK_BYTES = 48;
+var SHABDA_BLOCK_USED  = 56;
+var SHABDA_BLOCK_SIZE  = 64;
+
+fn _shabda_block_alloc(a, size): i64 {
+    var used = load64(a + SHABDA_BLOCK_USED);
+    var n = (size + 7) & (0 - 8);
+    if (size < 1 || n > load64(a + SHABDA_BLOCK_BYTES) - used) { return fl_alloc(size); }
+    store64(a + SHABDA_BLOCK_USED, used + n);
+    return load64(a + SHABDA_BLOCK_AT) + used;
+}
+
+fn _shabda_block_realloc(a, old, old_size, new_size): i64 {
+    var p = _shabda_block_alloc(a, new_size);
+    if (p == 0) { return 0; }
+    var n = old_size;
+    if (n > new_size) { n = new_size; }
+    memcpy(p, old, n);
+    return p;
+}
+
+fn _shabda_block_free(a, p): i64 { return 0; }
+
+fn _shabda_block_reset(a): i64 { return 0; }
+
+# Make the SHABDA_BLOCK_SIZE bytes at `a` an Allocator over the `bytes` at `p`. How many of them
+# are given out is for the caller to set. Returns a.
+fn _shabda_block_over(a, p, bytes): i64 {
+    store64(a, &_shabda_block_alloc);
+    store64(a + 8, &_shabda_block_realloc);
+    store64(a + 16, &_shabda_block_free);
+    store64(a + 24, &_shabda_block_reset);
+    store64(a + 32, a);
+    store64(a + SHABDA_BLOCK_AT, p);
+    store64(a + SHABDA_BLOCK_BYTES, bytes);
+    return a;
+}
+
+# The same over a new block of `bytes` from the freelist heap. 0 when that is refused.
+#must_use
+fn _shabda_block_new(a, bytes): i64 {
+    var p = fl_alloc(bytes);
+    if (p == 0) { return 0; }
+    store64(a + SHABDA_BLOCK_USED, 0);
+    return _shabda_block_over(a, p, bytes);
+}
+
+# f() with its alloc() served by a new block of `bytes`, kept for the process. 0, and f not
+# called, when the block is refused. Where no scope can be opened (see above) f runs on the
+# default heap, and the block was only the question whether there is as much memory.
+#must_use
+fn _shabda_kept_new(f, bytes): i64 {
+    var a[64];                                               # SHABDA_BLOCK_SIZE
+    if (_shabda_block_new(&a, bytes) == 0) { return 0; }
+    if (alloc_push(&a) != 0) {
+        fl_free(load64(&a + SHABDA_BLOCK_AT));
+        return fncall0(f);
+    }
+    var r = fncall0(f);
+    alloc_pop();
+    return r;
+}
+
+# The block of varna's tables: 39,896 bytes with varna 2.7.0, for the six inventories, the
+# English phonotactics and all the scripts. Only a scope serves from it, and no scope serves once
+# a thread has started, so no two threads do.
+var _SHABDA_VARNA_ROOM: i64[6144];
+var _SHABDA_VARNA_BLOCK: i64[8];
+
+fn _shabda_varna_block(): i64 {
+    return _shabda_block_over(&_SHABDA_VARNA_BLOCK, &_SHABDA_VARNA_ROOM, 49152);
+}
+
+# f(), a builder of varna's, with what it allocates kept for the process.
 fn _shabda_kept0(f): i64 {
-    var scope = alloc_push(fl_allocator());
+    var scope = alloc_push(_shabda_varna_block());
     var r = fncall0(f);
     if (scope == 0) { alloc_pop(); }
     return r;
 }
 
-# f(x), with what it allocates kept for the process.
+# f(x), a builder of varna's, with what it allocates kept for the process.
 fn _shabda_kept1(f, x): i64 {
-    var scope = alloc_push(fl_allocator());
+    var scope = alloc_push(_shabda_varna_block());
     var r = fncall1(f, x);
     if (scope == 0) { alloc_pop(); }
     return r;

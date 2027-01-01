@@ -1,0 +1,422 @@
+# tests/first_use.tcyr: what is built at first use, when there is no memory for it (3.6.1).
+#
+# The first engine builds the heteronym rules, the English letter-to-sound rules and varna's
+# tables, and the first shabda_g2p_dictionary loads the dictionary. Through 3.6.0 a refusal on
+# the way ended the process or crashed it. Here each call is the first of its process, in a
+# child of its own, with the freelist heap refusing from its n-th block on, for every n until
+# nothing is refused. The call gives 0 then, and with memory again the next one gives
+# everything. Every expected word is written out here.
+#
+# (Linux: a fork for each case, the status read the way wait4 writes it there, and a limit on
+# the address space. Elsewhere this suite holds its first group only.)
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/svara.cyr"
+include "lib/varna.cyr"
+include "lib/shabdakosh.cyr"
+include "lib/thread.cyr"
+include "src/error.cyr"
+include "src/normalize.cyr"
+include "src/syllable.cyr"
+include "src/heteronym.cyr"
+include "src/ssml.cyr"
+include "src/rules.cyr"
+include "src/prosody.cyr"
+include "src/validate.cyr"
+include "src/engine.cyr"
+
+alloc_init();
+
+test_group("an Allocator over a block");
+var blk: i64[8];                                           # SHABDA_BLOCK_SIZE
+assert_eq(_shabda_block_new(&blk, 64), &blk, "over a new one of 64 bytes");
+var from = load64(&blk + SHABDA_BLOCK_AT);
+var b0 = alloc_via(&blk, 13);
+store64(b0, 0x1122334455667788);
+assert_eq(b0, from, "gives out its first bytes");
+var b1 = realloc_via(&blk, b0, 13, 40);
+assert_eq(b1 - from, 16, "then the next, 8 at a time");
+assert_eq(load64(b1), 0x1122334455667788, "with what was in the old ones");
+free_via(&blk, b0);
+assert_eq(alloc_via(&blk, 8) - from, 56, "what is freed is not used again, and the last 8 are");
+var b2 = alloc_via(&blk, 8);
+assert_eq(b2 != 0 && (b2 < from || b2 >= from + 64), 1, "what does not fit has a place elsewhere");
+store64(b2, 7);
+assert_eq(load64(b1), 0x1122334455667788, "and touches nothing in it");
+assert_eq(alloc_via(&blk, 0) + alloc_via(&blk, 0 - 8), 0, "a request for nothing is refused");
+
+#ifdef CYRIUS_TARGET_LINUX
+# ---- what is right ------------------------------------------------------------
+# 1 when engine `e` converts `text` to the phonemes `want`, as IPA.
+fn _says(e, text: cstring, want: cstring): i64 {
+    var slot[8];
+    if (shabda_convert(e, text, &slot) != 0) { return 0; }
+    var ph = vec_new();
+    var i = 0;
+    while (i < vec_len(load64(&slot))) {
+        var p = SvPhonemeEvent_phoneme(vec_get(load64(&slot), i));
+        if (p != SVARA_PH_SILENCE) { vec_push(ph, p); }
+        i = i + 1;
+    }
+    return streq(shbdk_phonemes_to_ipa(ph), want);
+}
+
+# 1 when engine `e` speaks its language: in English a word with two readings, and one that
+# only the letter rules know.
+fn _speaks(e, lang): i64 {
+    if (lang == SHABDA_LANG_SPANISH)  { return _says(e, "niño", "niɲo"); }
+    if (lang == SHABDA_LANG_GERMAN)   { return _says(e, "schön", "ʃøn"); }
+    if (lang == SHABDA_LANG_HINDI)    { return _says(e, "नमस्ते", "nəməste"); }
+    if (lang == SHABDA_LANG_ARABIC)   { return _says(e, "بَيت", "bajt"); }
+    if (lang == SHABDA_LANG_SANSKRIT) { return _says(e, "योग", "joɡə"); }
+    if (_says(e, "to lead", "tuliːd") == 0) { return 0; }
+    return _says(e, "moofation", "mufeɪʃən");
+}
+
+# A vec of one phoneme.
+fn _one(ph): i64 {
+    var v = vec_new();
+    vec_push(v, ph);
+    return v;
+}
+
+# 1 when varna inventory `inv` is the one of `lang`: it has a sound of the language and lacks
+# one that is foreign to it.
+fn _lists(inv, lang): i64 {
+    if (inv == 0) { return 0; }
+    var has = SVARA_PH_FRIC_TH;
+    var lacks = SVARA_PH_VOWEL_E;
+    if (lang == SHABDA_LANG_SPANISH)  { has = SVARA_PH_NASAL_PALATAL; lacks = SVARA_PH_FRIC_H; }
+    if (lang == SHABDA_LANG_GERMAN)   { has = SVARA_PH_FRIC_PALATAL_C; lacks = SVARA_PH_APPROX_R; }
+    if (lang == SHABDA_LANG_HINDI)    { has = SVARA_PH_PLOSIVE_RETRO_T; lacks = SVARA_PH_VOWEL_CUP_V; }
+    if (lang == SHABDA_LANG_ARABIC)   { has = SVARA_PH_FRIC_PHARYNGEAL_H; lacks = SVARA_PH_PLOSIVE_G; }
+    if (lang == SHABDA_LANG_SANSKRIT) { has = SVARA_PH_PLOSIVE_RETRO_D; lacks = SVARA_PH_VOWEL_OPEN_E; }
+    if (vec_len(shabda_validate_phonemes_for(_one(has), inv, lang)) != 0) { return 0; }
+    return vec_len(shabda_validate_phonemes_for(_one(lacks), inv, lang));
+}
+
+# 1 when the validator finds the six consonants that end no English syllable, and only there.
+fn _counts(): i64 {
+    var run = _one(SVARA_PH_VOWEL_ASH);
+    if (vec_len(shabda_validate_phonotactics(run, SHABDA_LANG_ENGLISH)) != 0) { return 0; }
+    var i = 0;
+    while (i < 6) { vec_push(run, SVARA_PH_PLOSIVE_T); i = i + 1; }
+    return vec_len(shabda_validate_phonotactics(run, SHABDA_LANG_ENGLISH));
+}
+
+# 1 when the script of a text is told.
+fn _detects(): i64 {
+    if (shabda_detect_language("hello") != SHABDA_LANG_ENGLISH) { return 0; }
+    return shabda_detect_language("привет") == 0 - 1;
+}
+
+# ---- each case in a child -----------------------------------------------------
+# What a case gives: its first call was refused and the rest was right, nothing was refused and
+# all was right, or something was wrong.
+var REFUSED = 0;
+var SERVED = 50;
+var WRONG = 1;
+
+fn _nothing(arg): i64 { return arg; }
+
+fn _no_alloc(st, size): i64 { return 0; }
+fn _no_realloc(st, p, o, n): i64 { return 0; }
+fn _no_free(st, p): i64 { return 0; }
+fn _no_reset(st): i64 { return 0; }
+var NONE = allocator_new(&_no_alloc, &_no_realloc, &_no_free, &_no_reset, 0);
+
+# The wait status of a child that runs f(x, n) with its stderr closed: 256 times what f gives.
+fn _in_child(f, x, n): i64 {
+    var status[8];
+    store64(&status, 0);
+    var pid = sys_fork();
+    if (pid == 0) {
+        sys_close(2);
+        sys_exit_group(fncall2(f, x, n));
+    }
+    if (sys_waitpid(pid, &status, 0) != pid) { return 0 - 1; }
+    return load64(&status) & 0xFFFF;
+}
+
+# f(x, n) for n = 0, 1, 2 .. until nothing is refused, which TRIED says. Returns how many went
+# wrong.
+var TRIED = 0;
+fn _refuse_each(f, x): i64 {
+    var bad = 0;
+    TRIED = 0;
+    while (TRIED < 4000) {
+        var status = _in_child(f, x, TRIED);
+        if (status == SERVED * 256) { return bad; }
+        if (status != REFUSED * 256) { bad = bad + 1; }
+        TRIED = TRIED + 1;
+    }
+    return 0 - 1;
+}
+
+# ---- engines -------------------------------------------------------------------
+# An engine for `lang` with `n` blocks to be had: it is 0, or whole. So is the next.
+fn _an_engine(lang, n): i64 {
+    fl_fail_after(n);
+    var first = shabda_g2p_new(lang);
+    fl_fail_after(0 - 1);
+    var e = first;
+    if (e == 0) { e = shabda_g2p_new(lang); }
+    if (e == 0) { return WRONG; }
+    # all it needs is there: from here on the freelist heap gives nothing
+    fl_fail_after(0);
+    if (_speaks(e, lang) == 0) { return WRONG; }
+    if (_lists(shabda_g2p_phoneme_inventory(e), lang) == 0) { return WRONG; }
+    if (_counts() == 0 || _detects() == 0) { return WRONG; }
+    if (shabda_g2p_new(lang) == 0) { return WRONG; }
+    if (first != 0) { return SERVED; }
+    return REFUSED;
+}
+fn _an_engine_after_a_thread(lang, n): i64 {
+    thread_join(thread_create(&_nothing, 0));
+    return _an_engine(lang, n);
+}
+fn _an_engine_under_16_scopes(lang, n): i64 {
+    var al = arena_allocator(1048576);
+    while (alloc_push(al) == 0) { }
+    return _an_engine(lang, n);
+}
+
+test_group("the first engine: every block refused in turn");
+var lang = SHABDA_LANG_ENGLISH;
+while (lang <= SHABDA_LANG_SANSKRIT) {
+    assert_eq(_refuse_each(&_an_engine, lang), 0, shabda_language_to_str(lang));
+    assert_eq(TRIED, 2, "asks for its two tables, a block for each");
+    lang = lang + 1;
+}
+
+test_group("the first engine where no allocation scope can be opened");
+assert_eq(_refuse_each(&_an_engine_after_a_thread, SHABDA_LANG_ENGLISH), 0, "after a thread, English");
+assert_eq(TRIED, 2, "asks for the same two blocks");
+assert_eq(_refuse_each(&_an_engine_after_a_thread, SHABDA_LANG_GERMAN), 0, "after a thread, German");
+assert_eq(_refuse_each(&_an_engine_under_16_scopes, SHABDA_LANG_ENGLISH), 0, "with 16 open, English");
+assert_eq(_refuse_each(&_an_engine_under_16_scopes, SHABDA_LANG_HINDI), 0, "with 16 open, Hindi");
+
+# The engine itself is refused, from the default heap, and the tables are too from the n-th on.
+fn _no_engine(lang, n): i64 {
+    alloc_push(NONE);
+    fl_fail_after(n);
+    var e = shabda_g2p_new(lang);
+    fl_fail_after(0 - 1);
+    alloc_pop();
+    if (e != 0) { return WRONG; }
+    return _an_engine(lang, 0);
+}
+test_group("tables that were finished are kept for the next try");
+assert_eq(_in_child(&_no_engine, SHABDA_LANG_ENGLISH, 0), REFUSED * 256, "none was: the next try asks again");
+assert_eq(_in_child(&_no_engine, SHABDA_LANG_ENGLISH, 1), REFUSED * 256, "one was: it asks for the other");
+assert_eq(_in_child(&_no_engine, SHABDA_LANG_ENGLISH, 2), SERVED * 256, "both were: it asks for none");
+assert_eq(_in_child(&_no_engine, SHABDA_LANG_ARABIC, 2), SERVED * 256, "in Arabic too");
+
+# With one block for each try, how many it takes to an engine.
+fn _one_by_one(lang, n): i64 {
+    var e = 0;
+    var tries = 0;
+    while (e == 0 && tries < 9) {
+        fl_fail_after(1);
+        e = shabda_g2p_new(lang);
+        tries = tries + 1;
+    }
+    if (e == 0 || _speaks(e, lang) == 0) { return 99; }
+    return tries;
+}
+assert_eq(_in_child(&_one_by_one, SHABDA_LANG_ENGLISH, 0), 2 * 256, "one block a try: an engine at the second");
+
+# A game may ask again in every frame.
+fn _in_vain(lang, n): i64 {
+    fl_poison_enable();                                    # which has the live blocks counted
+    fl_fail_after(1);
+    if (shabda_g2p_new(lang) != 0) { return WRONG; }       # has made one table
+    var used = alloc_used();
+    var live = fl_live_count();
+    var i = 0;
+    while (i < 1000) {
+        fl_fail_after(0);
+        if (shabda_g2p_new(lang) != 0) { return WRONG; }
+        i = i + 1;
+    }
+    if (alloc_used() != used || fl_live_count() != live) { return WRONG; }
+    return REFUSED;
+}
+assert_eq(_in_child(&_in_vain, SHABDA_LANG_ENGLISH, 0), REFUSED * 256, "1,000 tries in vain take nothing");
+
+# ---- the other calls that build at first use -----------------------------------
+fn _a_heteronym(x, n): i64 {
+    fl_fail_after(n);
+    var first = shabda_heteronym_lookup("lead");
+    fl_fail_after(0 - 1);
+    if (shabda_heteronym_lookup("lead") == 0 || shabda_heteronym_lookup("house") != 0) { return WRONG; }
+    if (first != 0) { return SERVED; }
+    return REFUSED;
+}
+# Of a language whose engine is there, with nothing loaded.
+fn _a_dictionary(lang, n): i64 {
+    var e = shabda_g2p_new(lang);
+    fl_fail_after(n);
+    var first = shabda_g2p_dictionary(e);
+    fl_fail_after(0 - 1);
+    if (_speaks(e, lang) == 0) { return WRONG; }            # without it as with it
+    var d = shabda_g2p_dictionary(e);
+    if (d == 0 || (first != 0 && d != first)) { return WRONG; }
+    if (shabda_g2p_dictionary_mut(e) != d) { return WRONG; }
+    var words = 0;
+    if (lang == SHABDA_LANG_ENGLISH) { words = shbdk_static_len(); }
+    if (shbdk_dict_len(d) != words) { return WRONG; }
+    shbdk_dict_insert(d, "zorple", _one(SVARA_PH_NASAL_M));
+    if (_says(e, "zorple", "m") == 0 || _speaks(e, lang) == 0) { return WRONG; }
+    if (first != 0) { return SERVED; }
+    return REFUSED;
+}
+fn _a_dictionary_after_a_thread(lang, n): i64 {
+    thread_join(thread_create(&_nothing, 0));
+    return _a_dictionary(lang, n);
+}
+# After a thread the dictionary lies on the default heap, and its block was only a question.
+fn _a_block_given_back(lang, n): i64 {
+    var e = shabda_g2p_new(lang);
+    thread_join(thread_create(&_nothing, 0));
+    fl_poison_enable();                                    # which has the live blocks counted
+    var live = fl_live_count();
+    if (shabda_g2p_dictionary(e) == 0 || fl_live_count() != live) { return WRONG; }
+    return SERVED;
+}
+test_group("the other calls that build at first use: 0 when refused, and then all of it");
+assert_eq(_refuse_each(&_a_heteronym, 0), 0, "shabda_heteronym_lookup");
+assert_eq(TRIED, 1, "asks for one block");
+assert_eq(_refuse_each(&_a_dictionary, SHABDA_LANG_ENGLISH), 0, "shabda_g2p_dictionary, English");
+assert_eq(TRIED, 1, "asks for one block");
+assert_eq(_refuse_each(&_a_dictionary, SHABDA_LANG_SPANISH), 0, "shabda_g2p_dictionary, Spanish, whose own is empty");
+assert_eq(TRIED, 1, "asks for one block");
+assert_eq(_refuse_each(&_a_dictionary_after_a_thread, SHABDA_LANG_ENGLISH), 0, "shabda_g2p_dictionary after a thread");
+assert_eq(_in_child(&_a_block_given_back, SHABDA_LANG_ENGLISH, 0), SERVED * 256, "keeps no block it does not use");
+
+# varna's tables have no error to give, and no call that reads them has a value for it.
+fn _an_inventory(lang, n): i64 {
+    fl_fail_after(n);
+    alloc_push(NONE);
+    var inv = shabda_inventory_for(lang);
+    alloc_pop();
+    if (_lists(inv, lang) == 0) { return WRONG; }
+    return SERVED;
+}
+fn _a_validation(x, n): i64 {
+    fl_fail_after(n);
+    alloc_push(NONE);
+    var pt = shabda_phonotactics_for(SHABDA_LANG_ENGLISH);
+    alloc_pop();
+    if (pt == 0 || _counts() == 0) { return WRONG; }
+    return SERVED;
+}
+fn _a_detection(x, n): i64 {
+    fl_fail_after(n);
+    alloc_push(NONE);
+    var right = _detects();
+    alloc_pop();
+    if (right == 0) { return WRONG; }
+    return SERVED;
+}
+test_group("varna's tables are never refused");
+lang = SHABDA_LANG_ENGLISH;
+while (lang <= SHABDA_LANG_SANSKRIT) {
+    assert_eq(_in_child(&_an_inventory, lang, 0), SERVED * 256, shabda_language_to_str(lang));
+    lang = lang + 1;
+}
+assert_eq(_in_child(&_a_validation, 0, 0), SERVED * 256, "shabda_validate_phonotactics");
+assert_eq(_in_child(&_a_detection, 0, 0), SERVED * 256, "shabda_detect_language");
+
+# All of them in one process: what varna builds fits the room it has.
+fn _every_table(x, n): i64 {
+    fl_fail_after(0);
+    var l = SHABDA_LANG_ENGLISH;
+    while (l <= SHABDA_LANG_SANSKRIT) {
+        if (_lists(shabda_inventory_for(l), l) == 0) { return WRONG; }
+        l = l + 1;
+    }
+    if (_counts() == 0 || _detects() == 0) { return WRONG; }
+    return SERVED;
+}
+assert_eq(_in_child(&_every_table, 0, 0), SERVED * 256, "and all of them together");
+
+# ---- the letter rules by themselves --------------------------------------------
+# They give a vec and have no error to return, so they end the process, as shabda_normalize
+# does. In a conversion the refusal is noted, and is its error (ADR-0003).
+fn _by_rule(x, n): i64 {
+    fl_fail_after(n);
+    return vec_len(shabda_english_rules("cat"));
+}
+fn _by_rule_guarded(x, n): i64 {
+    var guard[160];                                        # SHABDA_GUARD_SIZE
+    var a = _shabda_guard(&guard, default_alloc());
+    fl_fail_after(n);
+    var none = _shabda_english_rules_a(a, "cat");
+    if (_shabda_refused(a) == 0 || vec_len(none) != 0) { return WRONG; }
+    fl_fail_after(0 - 1);
+    if (vec_len(shabda_english_rules("cat")) != 3) { return WRONG; }
+    return REFUSED;
+}
+test_group("shabda_english_rules without its table");
+assert_eq(_in_child(&_by_rule, 0, 1), 3 * 256, "with memory for it, three sounds");
+assert_eq(_in_child(&_by_rule, 0, 0), 256, "without, it ends the process with status 1");
+assert_eq(_in_child(&_by_rule_guarded, 0, 0), REFUSED * 256, "below a conversion it is the conversion's error");
+
+# ---- the kernel's own refusal --------------------------------------------------
+# The stdlib reads a limit and has no call that sets one: prlimit64 is 302 on x86_64 and 261
+# on aarch64. (qemu-user does not pass this limit on.)
+#ifdef CYRIUS_ARCH_AARCH64
+var PRLIMIT64 = 261;
+#else
+var PRLIMIT64 = 302;
+#endif
+var LIMIT_AS = 9;
+
+# Hold the address space to what the process has now; its old limit to *old. 0 when it is held.
+fn _hold(old): i64 {
+    var statm[256];
+    var n = file_read_all("/proc/self/statm", &statm, 255);
+    var pages = 0;
+    var i = 0;
+    while (i < n && load8(&statm + i) >= 48 && load8(&statm + i) <= 57) {
+        pages = pages * 10 + load8(&statm + i) - 48;
+        i = i + 1;
+    }
+    var lim[16];
+    if (sys_getrlimit(LIMIT_AS, &lim) != 0 || pages == 0) { return 1; }
+    store64(old, load64(&lim));
+    store64(&lim, pages * 4096);
+    return syscall(PRLIMIT64, 0, LIMIT_AS, &lim, 0);
+}
+fn _let_go(old): i64 {
+    var lim[16];
+    if (sys_getrlimit(LIMIT_AS, &lim) != 0) { return 1; }
+    store64(&lim, load64(old));
+    return syscall(PRLIMIT64, 0, LIMIT_AS, &lim, 0);
+}
+fn _held(lang, n): i64 {
+    var old[8];
+    if (_hold(&old) != 0) { return 2; }
+    var e = shabda_g2p_new(lang);
+    if (_let_go(&old) != 0) { return 3; }
+    if (e != 0) { return 4; }
+    e = shabda_g2p_new(lang);
+    if (e == 0) { return 5; }
+    if (_hold(&old) != 0) { return 6; }
+    var d = shabda_g2p_dictionary(e);
+    var right = _speaks(e, lang);
+    if (_let_go(&old) != 0) { return 7; }
+    if (d != 0 || right == 0) { return 8; }
+    if (shbdk_dict_len(shabda_g2p_dictionary(e)) != shbdk_static_len()) { return 9; }
+    return REFUSED;
+}
+test_group("the kernel gives no more memory");
+assert_eq(_in_child(&_held, SHABDA_LANG_ENGLISH, 0), REFUSED * 256, "no engine and no dictionary, until it does again");
+#endif
+
+var rc = assert_summary();
+if (rc > 255) { rc = 255; }
+syscall(SYS_EXIT, rc);

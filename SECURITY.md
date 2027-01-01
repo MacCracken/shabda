@@ -18,9 +18,10 @@ for the next call. A text that does is a vulnerability. A wrong pronunciation is
 These are the caller's:
 
 - **The length of a text, and the length of the speech it asks for.** The README's
-  [Text from outside](README.md#text-from-outside) says what a byte can cost. A text of more than
-  256 MB ends the process with status 1.
-- **An Allocator that grows.** A refused allocation ends the process with status 1.
+  [Text from outside](README.md#text-from-outside) says what a byte can cost.
+- **What a program does without memory.** A conversion that is refused some returns an error, as it does for a text of more
+  than 256 MB, and `shabda_g2p_new` returns 0. A function with no error to return ends the process with status 1
+  ([the guide on errors](docs/guides/error-handling.md)).
 - **SSML, options, inventories and phoneme lists** are taken to come from the program itself. They are
   held to the same rules, but a document may ask for pauses of days.
 
